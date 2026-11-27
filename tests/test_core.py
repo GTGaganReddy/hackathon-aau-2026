@@ -111,6 +111,14 @@ class PinpointAndWebTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 asyncio.run(fetch_official_page(url, ["ktn.gv.at"]))
 
+    def test_draft_reply_is_short(self):
+        from app.domain import short_reply
+        long = ("I've rewritten your draft as a more formal agreement. It now has numbered clauses. It adds a deposit "
+                "clause and a signature block. **Fill in** every bracket. Datenquelle: RIS.")
+        out = short_reply(long, "en", True)
+        self.assertEqual(out, "I've rewritten your draft as a more formal agreement. It now has numbered clauses.")
+        self.assertEqual(short_reply("", "de", True), "Ich habe das Dokument rechts aktualisiert.")
+
     def test_one_question(self):
         from app.domain import one_question
         spec = load_domain("consumer_contract")["parameters"][2]

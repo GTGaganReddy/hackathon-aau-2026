@@ -187,7 +187,10 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "9. Ask at most ONE question per turn (the most important missing parameter).\n"
         "10. Write for a non-expert: short plain-text sentences, no markdown (no **, #, tables), no parameter names. "
         "If a value came from the profile (remembered from earlier), mention it in one short clause so the user can correct it.\n"
-        "11. current_draft is the document the user sees on the right and can download as PDF. When they ask to change, "
+        "11. The document is shown on the right, never in the chat: when you return sections, 'reply' is at most two "
+        "short sentences saying what you did or changed (e.g. 'I made the agreement more formal and added a deposit "
+        "clause.'). Do not repeat the content, list sources or add disclaimers in the reply.\n"
+        "12. current_draft is the document the user sees on the right and can download as PDF. When they ask to change, "
         "improve, shorten, translate or rephrase it, return the revised sections (same section ids). To keep a sourced "
         "statement you may reuse its existing cite id from current_draft.citations; new legal statements need new fetched sources.\n"
         "Output: ONLY one JSON object, no markdown fences:\n"
@@ -228,6 +231,21 @@ def one_question(model_question: str, spec: dict[str, Any], lang: str) -> str:
     if q and q.count("?") == 1 and q.endswith("?") and len(q) <= 300:
         return q
     return spec["question"].get(lang) or spec["question"]["en"]
+
+
+def short_reply(reply: str, lang: str, updated: bool, max_sentences: int = 2, max_chars: int = 320) -> str:
+    """When a draft is produced, the document on the right is the answer; the chat only says what happened."""
+    text = re.sub(r"\*\*(.+?)\*\*", r"\1", " ".join(reply.split()))
+    text = re.sub(r"\s*Datenquelle:\s*RIS[^.]*\.?", "", text).strip()
+    sentences = re.split(r"(?<=[.!?])\s+", text)
+    out = " ".join(sentences[:max_sentences]).strip()
+    if len(out) > max_chars:
+        out = out[:max_chars].rsplit(" ", 1)[0].rstrip(",;:") + " …"
+    if not out:
+        out = ({"de": "Ich habe das Dokument rechts aktualisiert.", "en": "I've updated the document on the right."}
+               if updated else
+               {"de": "Ihr Dokument ist rechts fertig.", "en": "Your document is ready on the right."})[lang if lang in ("de", "en") else "en"]
+    return out
 
 
 def current_draft(state: dict[str, Any], max_chars: int = 24000) -> dict[str, Any] | None:
@@ -517,7 +535,7 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
     citations = {k: v for k, v in citations.items() if k in used}
     state["draft"] = {"title": title, "sections": sections, "citations": citations}
     response.update({
-        "reply": str(payload.get("reply") or ""),
+        "reply": short_reply(str(payload.get("reply") or ""), lang, bool(previous.get("sections"))),
         "draft_title": title,
         "blocks": render_blocks(cfg, tpl, state["draft"], lang),
         "citations": list(citations.values()),

@@ -14,12 +14,66 @@ A domain is only a JSON file in [`domains/`](domains/):
 
 Domain B ([`event_permit_carinthia.json`](domains/event_permit_carinthia.json)) is a config-only draft: it collects the event facts and refuses permit statements until an official source is retrieved.
 
-## Run (≈ 3 minutes)
+## Getting started (new team members start here)
+
+You need: **Python 3.11+** (3.13 tested), **Git**, and a **Claude account** (Pro or higher) – no API keys.
+
+**1. Get the code** (accept the GitHub invitation first)
+```bash
+git clone https://github.com/GTGaganReddy/hackathon-aau-2026.git
+cd hackathon-aau-2026
+```
+
+**2. Install** (once, ~2 minutes)
+
+| Windows (PowerShell) | macOS / Linux |
+|---|---|
+| `python -m venv .venv` | `python3 -m venv .venv` |
+| `.\.venv\Scripts\python.exe -m pip install -r requirements.txt` | `.venv/bin/python -m pip install -r requirements.txt` |
+
+Below, `PY` means `.\.venv\Scripts\python.exe` (Windows) or `.venv/bin/python` (macOS/Linux).
+
+**3. Connect your own Claude account** (once; opens the browser)
+```bash
+PY scripts/claude_login.py            # sign in
+PY scripts/claude_login.py --status   # should print: Signed in: True
+```
+
+**4. Start the app**
+```bash
+PY scripts/warm_ris_cache.py                                  # optional: caches the law texts
+PY -m uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload
+```
+Open **http://127.0.0.1:8765/** – the header should say *Agent ready*. `--reload` restarts the server when you save a Python file; for HTML/CSS/JS changes just refresh the browser (Ctrl+F5).
+
+**5. Try it** (answers take 10–30 s)
+1. Type: `Bitte prüfe: „Das Studio ist berechtigt, den Monatsbeitrag jederzeit nach eigenem Ermessen zu erhöhen.“`
+2. It asks one question at a time – answer e.g. `Als Privatperson, am 2024-03-01.`
+3. The report appears on the right, with numbered sources and "Datenquelle: RIS".
+4. Then: `Korrektur: Der Vertrag wurde am 2026-02-01 abgeschlossen.` – only the affected parts change.
+5. Add `?details=1` to the URL to see what the agent collected and checked behind the scenes.
+
+**6. Check nothing is broken:** `PY -m unittest discover -s tests` (all tests must pass).
+
+**Troubleshooting**
+- *Connect an agent* / not ready → run step 3 again; Settings (⚙) must show "Claude account · Signed in".
+- Port 8765 busy → use `--port 8766` and open that port.
+- Claude usage limit reached → wait, or switch to the ChatGPT account in Settings.
+- `.env` is optional; you only need it for the document library (OpenAI key for embeddings). Never commit `.env`.
+
+**Working with Git** – never push to `main` directly:
+```bash
+git checkout -b ui/progress-checklist      # one branch per task
+git add -A && git commit -m "Add progress checklist"
+git push -u origin ui/progress-checklist   # then open a Pull Request on GitHub
+```
+
+## Run (owner setup, Windows)
 
 ```powershell
 python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
-Copy-Item .env.example .env          # optional: Bubble RAG / Office MCP values
+Copy-Item .env.example .env          # optional: OpenAI key for the library RAG, Office MCP values
 .\.venv\Scripts\python.exe scripts\warm_ris_cache.py   # caches RIS texts for offline use
 .\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8765
 ```
@@ -29,8 +83,7 @@ Open `http://127.0.0.1:8765/`. Keep it on localhost (no multi-user auth).
 ### Sign in with your own accounts (no API keys)
 
 - **Claude account (default):** the app runs the official Claude Code CLI (`claude -p`) with your own login.
-  The CLI ships with `claude-agent-sdk`; sign in once:
-  `.\.venv\Lib\site-packages\claude_agent_sdk\_bundled\claude.exe auth login`
+  The CLI ships with `claude-agent-sdk`; sign in once with `scripts/claude_login.py`.
 - **ChatGPT account (Codex):** Settings → *Connect ChatGPT* (device code), or once in a terminal:
   `& "$env:LOCALAPPDATA\OpenAI\Codex\bin\<version>\codex.exe" login`.
   The Codex desktop app's binary is found automatically; set `CODEX_BIN` otherwise.

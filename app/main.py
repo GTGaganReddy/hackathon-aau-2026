@@ -107,6 +107,20 @@ def domains() -> list[dict[str, str]]:
     return list_domains()
 
 
+@app.get("/api/domains/{domain_id}")
+def domain_details(domain_id: str) -> dict[str, Any]:
+    """Plain-language view of a domain for the UI (e.g. a progress checklist): no engine internals."""
+    try:
+        cfg = load_domain(domain_id)
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    return {
+        "id": cfg["id"], "title": cfg["title"], "description": cfg.get("description", ""),
+        "parameters": [{"name": p["name"], "label": p.get("label", p["name"]), "required_in": p.get("required_in", []),
+                        "question": p.get("question", {})} for p in cfg["parameters"]],
+    }
+
+
 @app.get("/api/settings/providers", dependencies=[Depends(local_settings_request)])
 def get_providers() -> dict[str, Any]:
     return provider_status(DATA)

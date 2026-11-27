@@ -272,7 +272,15 @@ async function send() {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, mode: state.mode, domain: $('domain-select').value || null, lang: state.lang }),
     });
-    appendMessage('assistant', result.reply || result.question || 'Draft ready.', result.citations || []);
+    // a draft lives on the right: keep the chat short, sources are in the document
+    const hasDraft = (result.blocks || []).length > 0;
+    appendMessage('assistant', result.reply || result.question || 'Draft ready.', hasDraft ? [] : (result.citations || []));
+    if (hasDraft) {
+      const msgs = $('messages').querySelectorAll('.message.assistant');
+      const link = h('button', 'cite cite-button', state.lang === 'de' ? '→ Dokument anzeigen' : '→ Show document');
+      link.onclick = () => showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations });
+      msgs[msgs.length - 1].appendChild(link);
+    }
     appendFacts(result);
     if (result.pdf_url) showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations });
     if (result.office_result) {
