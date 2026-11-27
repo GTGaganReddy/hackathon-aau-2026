@@ -1,0 +1,522 @@
+const $ = (id) => document.getElementById(id);
+const state = { lang: (() => { try { return localStorage.getItem('clause-studio-lang') || (navigator.language.startsWith('de') ? 'de' : 'en'); } catch { return 'de'; } })(), sid: null, mode: 'review', sessions: [], files: [], messages: [], preferences: [], tab: 'sources', query: '', offset: 0, results: [], health: {}, providers: null, loginTimer: null };
+
+const I18N = [
+  // [selector, English, German, attribute]
+  ['#new-session span', 'New conversation', 'Neues Gespräch'],
+  ['#open-workspace span', 'Workspace', 'Arbeitsbereich'],
+  ['#open-skills span', 'How it works', 'So funktioniert es'],
+  ['#open-settings span', 'Settings', 'Einstellungen'],
+  ['.chat-header .eyebrow', 'LEGAL DOCUMENT WORKSPACE', 'RECHTS-ARBEITSBEREICH'],
+  ['.chat-header h1', 'Good evening', 'Guten Abend'],
+  ['#welcome h2', 'What would you like to work on?', 'Woran möchten Sie arbeiten?'],
+  ['#welcome p', 'Create a contract from your details, or upload one to check clauses and prepare a revised draft.', 'Erstellen Sie einen Vertrag aus Ihren Angaben oder laden Sie einen hoch, um Klauseln prüfen zu lassen.'],
+  ['#start-create strong', 'Create a contract', 'Vertrag erstellen'],
+  ['#start-create small', 'Start with a few essential details', 'Mit wenigen wichtigen Angaben starten'],
+  ['#start-review strong', 'Review a contract', 'Vertrag prüfen'],
+  ['#start-review small', 'Find issues and suggested changes', 'Probleme und Änderungsvorschläge finden'],
+  ['.compose-hint', 'Sources are shown with each finding', 'Zu jeder Aussage wird die Quelle angezeigt'],
+  ['#message-input', 'Ask about a contract, or describe what you need...', 'Fragen Sie zu einem Vertrag oder beschreiben Sie Ihr Anliegen …', 'placeholder'],
+  ['.footnote', 'Drafts are for review. Check important terms before use.', 'Entwürfe dienen der Prüfung. Keine Rechtsberatung.'],
+  ['.document-header .eyebrow', 'DOCUMENT WORKSPACE', 'DOKUMENT'],
+  ['#empty-document h3', 'A space for the work itself', 'Platz für das Ergebnis'],
+  ['#empty-document p', 'Upload a contract to inspect it here. A new draft will appear as a PDF when it is ready.', 'Laden Sie einen Vertrag hoch, um ihn hier anzusehen. Der Bericht erscheint hier als PDF.'],
+  ['#download', '↓ Download PDF', '↓ PDF herunterladen'],
+  ['#open-sources', '☷ Sources', '☷ Quellen'],
+];
+const T = {
+  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', working: 'Checking sources …', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure' },
+  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', working: 'Prüfe Quellen …', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden' },
+};
+function t(key) { return T[state.lang][key]; }
+function applyLang() {
+  for (const [sel, en, de, attr] of I18N) {
+    const el = document.querySelector(sel); if (!el) continue;
+    const value = state.lang === 'de' ? de : en;
+    if (attr) el.setAttribute(attr, value); else if (sel === '.chat-header h1') el.firstChild.textContent = value; else el.textContent = value;
+  }
+  document.documentElement.lang = state.lang;
+  $('lang-toggle').textContent = state.lang === 'de' ? 'EN' : 'DE';
+  updateMode(); refreshHealth();
+}
+async function api(path, options = {}) {
+  const r = await fetch(path, options);
+  let body;
+  try { body = await r.json(); } catch { body = {}; }
+  if (!r.ok) throw new Error(body.detail || `Request failed (${r.status})`);
+  return body;
+}
+function h(tag, className = '', text = '') {
+  const el = document.createElement(tag);
+  if (className) el.className = className;
+  if (text) el.textContent = text;
+  return el;
+}
+const SHOW_DETAILS = new URLSearchParams(location.search).has('details');  // technical panel only with ?details=1
+function appendFacts(result) {
+  if (!SHOW_DETAILS) return;
+  const msgs = $('messages').querySelectorAll('.message.assistant');
+  const el = msgs[msgs.length - 1]; if (!el || !result.parameters) return;
+  const box = h('div', 'facts'); const table = h('table');
+  for (const [name, item] of Object.entries(result.parameters)) {
+    const tr = h('tr'); const src = item.source || {};
+    tr.append(h('td', 'ok', '✓ ' + name), h('td', '', String(item.value).slice(0, 90)),
+      h('td', '', src.type === 'file' ? `file p.${src.page}` : (src.type || '')));
+    table.appendChild(tr);
+  }
+  for (const name of result.missing || []) { const tr = h('tr'); tr.append(h('td', 'missing', '? ' + name), h('td', 'missing', t('missing')), h('td')); table.appendChild(tr); }
+  box.appendChild(table);
+  const notes = [];
+  for (const m of result.mapping_checks || []) notes.push(`Mapping ${m.law} § ${m.paragraph} ${m.pinpoint || ''}: ${m.status}`);
+  if ((result.rejected_citations || []).length) notes.push(`${result.rejected_citations.length} ${t('rejected')}`);
+  if ((result.dropped_claims || []).length) notes.push(`${result.dropped_claims.length} ${t('removed')}`);
+  for (const c of result.citations || []) if (c.pinpoint_verified === false) notes.push(`${c.pinpoint_claimed}: ${t('pinpoint')}`);
+  if ((result.kept_sections || []).length || (result.updated_sections || []).length && (result.changed_parameters || []).length)
+    notes.push(`${t('changed')}: ${(result.changed_parameters || []).join(', ') || '–'} → ${t('updated')} ${(result.updated_sections || []).join(', ') || '–'}`);
+  const steps = (result.steps || []).map(s => s.type === 'web' ? 'web' : s.type === 'ris' ? `RIS ${s.law} § ${s.paragraph} (${s.as_of})` : s.type === 'search' ? `search "${s.query}"` : s.type === 'file' ? `page ${s.pages}` : s.type);
+  if (steps.length) notes.push(t('steps') + ': ' + steps.join(' → '));
+  for (const n of notes) box.appendChild(h('div', /rejected|removed|not_|verworfen|entfernt|nicht in der/.test(n) ? 'warn' : '', n));
+  el.appendChild(box);
+}
+function appendMessage(role, text, citations = []) {
+  $('welcome').classList.add('hidden');
+  // plain text for end users: drop simple markdown (**bold**, # headings) the model may still emit
+  const clean = String(text || '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '');
+  const el = h('div', `message ${role}`, clean);
+  for (const source of citations) {
+    if (source.file_id && source.page) {
+      const label = `${source.filename || source.title || 'Uploaded file'} · page ${source.page}`;
+      const button = h('button', 'cite cite-button', label);
+      button.onclick = () => openCitationPage(source.file_id, Number(source.page));
+      el.appendChild(button);
+      if (source.quote) el.appendChild(h('span', 'quote', `„${source.quote}“`));
+      continue;
+    }
+    const url = source.url || source.citation_url;
+    if (!url || !/^https:\/\//.test(url)) continue;
+    const a = h('a', 'cite', `${source.label || source.title || source.law || 'Source'} · ${source.attribution || (url.includes('ris.bka.gv.at') ? 'Datenquelle: RIS' : 'Source')}`);
+    a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; el.appendChild(a);
+    if (source.quote) el.appendChild(h('span', 'quote', `„${source.quote}“`));
+  }
+  $('messages').appendChild(el);
+  $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+}
+async function openCitationPage(fileId, page) {
+  let libDoc = null;
+  try {
+    const file = state.files.find(item => item.id === fileId);
+    if (file && file.filename.toLowerCase().endsWith('.pdf')) {
+      showFile(file);
+      $('draft-view').classList.add('hidden');
+      $('pdf-frame').src = `/api/sessions/${state.sid}/files/${fileId}#page=${page}&toolbar=0&navpanes=0&view=FitH`;
+    } else if (!file && (libDoc = (await api('/api/library')).find(d => d.file_id === fileId)) && libDoc.filename.toLowerCase().endsWith('.pdf')) {
+      const doc = libDoc;
+      $('document-title').textContent = doc.title || doc.filename;
+      $('empty-document').classList.add('hidden'); $('text-preview').classList.add('hidden');
+      $('draft-view').classList.add('hidden');
+      $('pdf-frame').src = `/api/library/${fileId}/file#page=${page}&toolbar=0&navpanes=0&view=FitH`; $('pdf-frame').classList.remove('hidden');
+      $('page-hint').textContent = `Library · page ${page}`;
+    } else {
+      const endpoint = file ? `/api/sessions/${state.sid}/files/${fileId}/window` : `/api/library/${fileId}/window`;
+      const data = await api(`${endpoint}?page=${page}&radius=2`);
+      $('document-title').textContent = file?.filename || 'Source document';
+      hideStage();
+      $('text-preview').textContent = data.pages.map(p => `Page ${p.page}\n${p.text}`).join('\n\n');
+      $('text-preview').classList.remove('hidden');
+      $('page-hint').textContent = `Source page ${page} with surrounding pages`;
+    }
+  } catch (error) { appendMessage('system', error.message); }
+}
+function renderSessionList() {
+  const list = $('session-list'); list.replaceChildren();
+  for (const item of state.sessions.slice().reverse()) {
+    const button = h('button', `session-item ${item.id === state.sid ? 'active' : ''}`, item.title || 'New conversation');
+    button.onclick = () => loadSession(item.id);
+    list.appendChild(button);
+  }
+}
+async function newSession() {
+  const data = await api('/api/sessions', { method: 'POST' });
+  state.sessions.push({ id: data.id, title: 'New conversation' });
+  localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions));
+  await loadSession(data.id);
+}
+async function loadSession(sid) {
+  const data = await api(`/api/sessions/${sid}`);
+  state.sid = sid; state.files = data.files; state.messages = data.messages; state.preferences = data.preferences;
+  // restore the conversation's mode and domain (a create-mode draft must not reopen in review mode)
+  state.mode = data.mode || (data.draft_url ? 'create' : 'review'); updateMode();
+  if (data.domain && [...$('domain-select').options].some(o => o.value === data.domain)) $('domain-select').value = data.domain;
+  localStorage.setItem('clause-studio-current', sid);
+  $('messages').replaceChildren();
+  $('welcome').classList.toggle('hidden', state.messages.length > 0);
+  for (const msg of state.messages) appendMessage(msg.role, msg.text);
+  renderSessionList();
+  if (data.draft_url) showDraft(data.draft_url, data.draft?.title, data.draft);
+  else if (state.files.length) showFile(state.files[state.files.length - 1]);
+  else showEmpty();
+}
+function showEmpty() {
+  $('draft-view').classList.add('hidden');
+  $('document-title').textContent = 'Your document';
+  $('empty-document').classList.remove('hidden');
+  $('pdf-frame').classList.add('hidden');
+  $('text-preview').classList.add('hidden');
+  $('download').classList.add('hidden');
+  $('office-viewer').classList.add('hidden');
+}
+function showFile(file) {
+  $('document-title').textContent = file.filename;
+  $('draft-view').classList.add('hidden');
+  $('empty-document').classList.add('hidden');
+  $('download').classList.add('hidden');
+  $('office-viewer').classList.add('hidden');
+  if (file.filename.toLowerCase().endsWith('.pdf')) {
+    $('text-preview').classList.add('hidden');
+    $('pdf-frame').src = `/api/sessions/${state.sid}/files/${file.id}#toolbar=0&navpanes=0&view=FitH`;
+    $('pdf-frame').classList.remove('hidden');
+  } else {
+    $('pdf-frame').classList.add('hidden');
+    $('text-preview').classList.remove('hidden');
+    api(`/api/sessions/${state.sid}/files/${file.id}/window?page=1&radius=2`).then(data => {
+      $('text-preview').textContent = data.pages.map(p => `Page ${p.page}\n${p.text}`).join('\n\n');
+    });
+  }
+  $('page-hint').textContent = `${file.page_count} indexed page${file.page_count === 1 ? '' : 's'}`;
+}
+function citedText(text, order) {
+  // "… text [1] [2]" -> text node + superscript links to the source list (no innerHTML)
+  const frag = document.createDocumentFragment();
+  const parts = String(text || '').split(/\s*\[(\d+)\]/);
+  parts.forEach((part, i) => {
+    if (i % 2 === 0) { if (part) frag.appendChild(document.createTextNode(part)); return; }
+    const sup = h('sup', 'cite-mark'); const a = h('a', '', part); a.href = `#src-${part}`;
+    a.onclick = e => { e.preventDefault(); const t = document.getElementById(`src-${part}`); if (t) { t.scrollIntoView({ behavior: 'smooth', block: 'center' }); t.classList.add('flash'); setTimeout(() => t.classList.remove('flash'), 1200); } };
+    sup.appendChild(a); frag.appendChild(sup);
+  });
+  return frag;
+}
+function renderDraftView(draft) {
+  const root = $('draft-view'); root.replaceChildren();
+  const paper = h('article', 'paper');
+  paper.appendChild(h('div', 'paper-eyebrow', state.lang === 'de' ? 'ENTWURF · ZUR PRÜFUNG' : 'DRAFT · FOR REVIEW'));
+  paper.appendChild(h('h1', 'paper-title', draft.title || ''));
+  for (const b of draft.blocks || []) {
+    if (b.type === 'heading') { paper.appendChild(h('h2', 'paper-h2', b.text)); continue; }
+    if (b.type === 'bullets') {
+      const list = h(b.numbered ? 'ol' : 'ul', 'paper-list');
+      for (const item of b.items || []) { const li = h('li'); li.appendChild(citedText(typeof item === 'object' ? item.text : item)); list.appendChild(li); }
+      paper.appendChild(list); continue;
+    }
+    const el = h(b.type === 'quote' ? 'blockquote' : 'p', b.type === 'callout' ? 'paper-note' : b.type === 'quote' ? 'paper-quote' : 'paper-p');
+    el.appendChild(citedText(b.text)); paper.appendChild(el);
+  }
+  if ((draft.citations || []).length) {
+    paper.appendChild(h('h2', 'paper-h2', state.lang === 'de' ? 'Quellen' : 'Sources'));
+    const list = h('ol', 'paper-sources');
+    draft.citations.forEach((c, i) => {
+      const li = h('li'); li.id = `src-${i + 1}`;
+      const label = h('span', 'src-label', c.label || c.title || 'Source'); li.appendChild(label);
+      if (c.attribution) li.appendChild(h('span', 'src-attr', c.attribution));
+      if (c.url && /^https:\/\//.test(c.url)) { const a = h('a', 'src-link', c.url.replace(/^https:\/\/(www\.)?/, '')); a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; li.appendChild(a); }
+      else if (c.file_id && c.page) { const btn = h('button', 'src-link', `${state.lang === 'de' ? 'Seite' : 'page'} ${c.page}`); btn.onclick = () => openCitationPage(c.file_id, Number(c.page)); li.appendChild(btn); }
+      if (c.quote) li.appendChild(h('q', 'src-quote', c.quote));
+      list.appendChild(li);
+    });
+    paper.appendChild(list);
+  }
+  root.appendChild(paper); root.scrollTop = 0;
+}
+function hideStage() {
+  for (const id of ['empty-document', 'text-preview', 'pdf-frame', 'draft-view']) $(id).classList.add('hidden');
+}
+function showDraft(url, title, draft) {
+  $('document-title').textContent = title || (state.lang === 'de' ? 'Entwurf' : 'Draft');
+  hideStage();
+  if (draft && (draft.blocks || []).length) {
+    renderDraftView(draft); $('draft-view').classList.remove('hidden');
+  } else {
+    $('pdf-frame').src = `${url}?v=${Date.now()}#toolbar=0&navpanes=0&view=FitH`; $('pdf-frame').classList.remove('hidden');
+  }
+  $('download').href = url;
+  $('download').classList.remove('hidden');
+  $('page-hint').textContent = state.lang === 'de' ? 'Entwurf zur Prüfung · PDF zum Herunterladen' : 'Draft for review · PDF available for download';
+}
+async function upload(file) {
+  if (!file) return;
+  const form = new FormData(); form.append('file', file);
+  $('attachment-name').textContent = `Uploading ${file.name}…`;
+  try {
+    const data = await api(`/api/sessions/${state.sid}/files`, { method: 'POST', body: form });
+    state.files.push(data); showFile(data);
+    $('attachment-name').textContent = data.filename;
+    appendMessage('system', `Added ${data.filename} · ${data.page_count} page${data.page_count === 1 ? '' : 's'} indexed`);
+    state.mode = 'review'; updateMode();
+  } catch (error) { appendMessage('system', error.message); $('attachment-name').textContent = ''; }
+}
+function updateMode() { $('mode-label').textContent = t(state.mode === 'create' ? 'create' : 'review'); }
+async function send() {
+  const text = $('message-input').value.trim();
+  if (!text || !state.sid) return;
+  $('message-input').value = '';
+  appendMessage('user', text);
+  const item = state.sessions.find(x => x.id === state.sid);
+  if (item && item.title === 'New conversation') {
+    item.title = text.slice(0, 34); renderSessionList();
+    localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions));
+  }
+  $('send').disabled = true;
+  const working = h('div', 'message system', t('working')); $('messages').appendChild(working);
+  try {
+    const result = await api(`/api/sessions/${state.sid}/chat`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: text, mode: state.mode, domain: $('domain-select').value || null, lang: state.lang }),
+    });
+    appendMessage('assistant', result.reply || result.question || 'Draft ready.', result.citations || []);
+    appendFacts(result);
+    if (result.pdf_url) showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations });
+    if (result.office_result) {
+      appendMessage('system', 'Editable Word version available through the Office MCP.');
+      if (result.office_result.viewer_url) {
+        $('office-viewer').href = result.office_result.viewer_url;
+        $('office-viewer').classList.remove('hidden');
+      }
+    }
+    state.preferences = (await api(`/api/sessions/${state.sid}`)).preferences;
+  } catch (error) { appendMessage('system', error.message); }
+  finally { $('send').disabled = false; working.remove(); }
+}
+function openDrawer(tab) {
+  state.tab = tab;
+  $('drawer').classList.remove('hidden'); $('drawer-backdrop').classList.remove('hidden');
+  for (const b of document.querySelectorAll('.drawer-tabs button')) b.classList.toggle('active', b.dataset.tab === tab);
+  $('drawer-title').textContent = ({ sources: 'Sources', skills: 'How it works', memory: 'What I remember', settings: 'Settings' })[tab];
+  renderDrawer();
+  if (tab === 'settings') refreshProviders();
+}
+function closeDrawer() { $('drawer').classList.add('hidden'); $('drawer-backdrop').classList.add('hidden'); clearInterval(state.loginTimer); state.loginTimer = null; }
+async function refreshProviders() {
+  try { state.providers = await api('/api/settings/providers'); if (state.tab === 'settings') renderDrawer(); }
+  catch (error) { $('drawer-content').appendChild(h('p', 'settings-error', error.message)); }
+}
+function settingsCard(title, description, statusText) {
+  const card = h('div', 'skill-card provider-card');
+  card.append(h('strong', '', title), h('small', '', description), h('small', 'provider-status', statusText));
+  return card;
+}
+function selectButton(card, provider, available) {
+  const button = h('button', 'button-secondary', state.providers.selected === provider ? 'Selected' : 'Use for chat');
+  button.disabled = state.providers.selected === provider || !available;
+  button.onclick = async () => {
+    try { state.providers = await api('/api/settings/provider', { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ provider }) }); renderDrawer(); await refreshHealth(); }
+    catch (error) { card.appendChild(h('p', 'settings-error', error.message)); }
+  };
+  card.appendChild(button);
+}
+function keyForm(card, provider) {
+  const form = h('form', 'drawer-input key-form');
+  const input = h('input'); input.type = 'password'; input.placeholder = `${provider === 'openai' ? 'OpenAI' : 'Anthropic'} API key`; input.autocomplete = 'off'; input.required = true; input.minLength = 20;
+  const save = h('button', '', 'Save key'); form.append(input, save);
+  form.onsubmit = async e => {
+    e.preventDefault(); save.disabled = true;
+    try { state.providers = await api(`/api/settings/keys/${provider}`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ key: input.value }) }); input.value = ''; renderDrawer(); await refreshHealth(); }
+    catch (error) { card.appendChild(h('p', 'settings-error', error.message)); save.disabled = false; }
+  };
+  card.appendChild(form);
+  if (state.providers[`${provider}_stored_key`]) {
+    const remove = h('button', 'button-secondary', 'Remove saved key');
+    remove.onclick = async () => {
+      try { state.providers = await api(`/api/settings/keys/${provider}`, { method: 'DELETE' }); renderDrawer(); await refreshHealth(); }
+      catch (error) { card.appendChild(h('p', 'settings-error', error.message)); }
+    };
+    card.appendChild(remove);
+  }
+}
+function renderSettings(root) {
+  if (!state.providers) { root.appendChild(h('p', '', 'Checking connections…')); return; }
+  root.appendChild(h('p', '', 'Choose the agent for this local workspace. Account approval stays on the provider’s own page. API keys are stored in your operating system credential vault.'));
+  const claudeAccount = settingsCard('Claude account · Claude Code', 'Uses the official Claude Code CLI with your own Claude login (no API key). Sign in once in a terminal with: claude auth login', state.providers.claude_logged_in ? `Signed in${state.providers.claude_plan ? ' · ' + state.providers.claude_plan : ''}` : state.providers.claude_installed ? 'Not signed in – run: claude auth login' : 'Claude Code not found');
+  selectButton(claudeAccount, 'claude_account', state.providers.claude_logged_in); root.appendChild(claudeAccount);
+  const codex = settingsCard('ChatGPT account · Codex', 'Use the Codex CLI with your eligible ChatGPT plan. The device code is entered on OpenAI’s page.', state.providers.codex_logged_in ? 'Connected on this computer' : state.providers.codex_installed ? 'Not connected' : 'Codex CLI not installed');
+  if (state.providers.codex_installed) {
+    const connect = h('button', 'button-secondary', state.providers.codex_logged_in ? 'Reconnect ChatGPT' : 'Connect ChatGPT');
+    connect.onclick = async () => {
+      try { await api('/api/settings/codex-login', { method: 'POST' }); showDeviceLogin(codex); }
+      catch (error) { codex.appendChild(h('p', 'settings-error', error.message)); }
+    };
+    codex.appendChild(connect);
+  }
+  selectButton(codex, 'codex_account', state.providers.codex_logged_in); root.appendChild(codex);
+  root.appendChild(h('h3', '', 'Optional: API keys'));
+  const claude = settingsCard('Claude API key', 'Use the Claude Agent SDK. API usage is billed separately from a Claude subscription.', state.providers.anthropic_api_key ? 'Key configured' : 'No key configured');
+  keyForm(claude, 'anthropic'); selectButton(claude, 'claude_api', state.providers.anthropic_api_key); root.appendChild(claude);
+  const openai = settingsCard('OpenAI API key · Codex', 'Use Codex with an OpenAI Platform API key and API billing.', state.providers.openai_api_key ? 'Key configured' : 'No key configured');
+  keyForm(openai, 'openai'); selectButton(openai, 'codex_api', state.providers.openai_api_key && state.providers.codex_installed); root.appendChild(openai);
+}
+async function showDeviceLogin(card) {
+  clearInterval(state.loginTimer);
+  let done = false;
+  const panel = h('div', 'login-panel'); card.appendChild(panel);
+  const poll = async () => {
+    try {
+      const result = await api('/api/settings/codex-login'); panel.replaceChildren();
+      if (result.logged_in) {
+        done = true;
+        clearInterval(state.loginTimer); state.loginTimer = null; await refreshProviders(); await refreshHealth(); return;
+      }
+      if (result.url && /^https:\/\//.test(result.url)) {
+        const link = h('a', 'button-secondary', 'Open OpenAI sign-in ↗'); link.href = result.url; link.target = '_blank'; link.rel = 'noopener noreferrer'; panel.appendChild(link);
+      } else panel.appendChild(h('small', '', 'Preparing sign-in page…'));
+      if (result.code) panel.appendChild(h('div', 'device-code', result.code));
+      panel.appendChild(h('small', '', 'Enter the code on OpenAI’s page and approve access.'));
+      if (result.error || !result.running) { done = true; panel.appendChild(h('small', 'settings-error', result.error || 'Sign-in stopped')); clearInterval(state.loginTimer); state.loginTimer = null; }
+    } catch (error) { done = true; panel.appendChild(h('small', 'settings-error', error.message)); clearInterval(state.loginTimer); state.loginTimer = null; }
+  };
+  await poll(); if (!done) state.loginTimer = setInterval(poll, 2000);
+}
+function renderDrawer() {
+  const root = $('drawer-content'); root.replaceChildren();
+  if (state.tab === 'settings') {
+    renderSettings(root);
+  } else if (state.tab === 'skills') {
+    root.appendChild(h('p', '', 'A visible record of the workflow. Each step is tied to a specific tool or source.'));
+    const steps = [
+      ['1 · Understand the task', 'Create or review; ask for essential missing details.'],
+      ['2 · Search the library', 'Retrieve five chunks, then open nearby pages or request the next five.'],
+      ['3 · Check Austrian law', 'Fetch a paragraph for the relevant date. Each citation shows Datenquelle: RIS.'],
+      ['4 · Analyze selected files', 'Run Python only with selected document text in an offline container.'],
+      ['5 · Prepare the document', 'Create a PDF preview and an editable Word file through the Office MCP.'],
+    ];
+    for (const [name, description] of steps) {
+      const card = h('div', 'skill-card'); card.append(h('strong', '', name), h('small', '', description)); root.appendChild(card);
+    }
+  } else if (state.tab === 'memory') {
+    root.appendChild(h('p', '', 'Saved preferences help with future drafts in this conversation. You can edit or remove them.'));
+    for (const item of state.preferences) {
+      const card = h('div', 'memory-card');
+      card.append(h('strong', '', `${item.name}: ${item.value}`), h('small', '', item.source));
+      const remove = h('button', '', 'Remove'); remove.onclick = async () => {
+        await api(`/api/sessions/${state.sid}/preferences/${encodeURIComponent(item.name)}`, { method: 'DELETE' });
+        state.preferences = state.preferences.filter(x => x.name !== item.name); renderDrawer();
+      }; card.appendChild(remove); root.appendChild(card);
+    }
+    const form = h('form', 'drawer-input');
+    const name = h('input'); name.placeholder = 'Preference'; name.required = true;
+    const value = h('input'); value.placeholder = 'Value'; value.required = true;
+    const save = h('button', '', 'Save'); form.append(name, value, save);
+    form.onsubmit = async e => { e.preventDefault(); await api(`/api/sessions/${state.sid}/preferences`, {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ name: name.value, value: value.value }),
+    }); state.preferences = (await api(`/api/sessions/${state.sid}`)).preferences; renderDrawer(); };
+    root.appendChild(form);
+  } else {
+    root.appendChild(h('p', '', 'Search uploaded files. Open a result to read its surrounding pages.'));
+    const form = h('form', 'drawer-input');
+    const input = h('input'); input.placeholder = 'Search documents'; input.value = state.query;
+    const button = h('button', '', 'Search'); form.append(input, button);
+    form.onsubmit = async e => { e.preventDefault(); state.query = input.value.trim(); state.offset = 0; state.results = []; await searchSources(); };
+    root.appendChild(form);
+    for (const file of state.files) {
+      const card = h('div', 'source-card'); card.append(h('strong', '', file.filename), h('small', '', `${file.page_count} pages`));
+      const open = h('button', '', 'Open document'); open.onclick = () => { showFile(file); closeDrawer(); }; card.appendChild(open); root.appendChild(card);
+    }
+    for (const result of state.results) {
+      const card = h('div', 'source-card');
+      card.append(h('strong', '', result.filename || 'Bubble RAG source'), h('small', '', `Page ${result.page_number || (result.pages || []).join(', ') || '—'}`));
+      card.appendChild(h('div', 'result-text', (result.text || result.text_preview || '').slice(0, 600)));
+      const resultPage = result.page_number || (result.pages || [])[0];
+      if (result.file_id && resultPage) {
+        const expand = h('button', '', 'Read nearby pages'); expand.onclick = async () => {
+          const endpoint = result.page_number
+            ? `/api/sessions/${state.sid}/files/${result.file_id}/window`
+            : `/api/library/${result.file_id}/window`;
+          const data = await api(`${endpoint}?page=${resultPage}&radius=2`);
+          card.appendChild(h('div', 'result-text', data.pages.map(p => `Page ${p.page}\n${p.text}`).join('\n\n').slice(0, 10000)));
+        }; card.appendChild(expand);
+      }
+      root.appendChild(card);
+    }
+    if (state.query) {
+      const more = h('button', 'button-secondary', state.offset ? 'Next five results' : 'Search results');
+      more.onclick = searchSources; root.appendChild(more);
+    }
+    const libTitle = h('h3', '', state.lang === 'de' ? 'Bibliothek (RAG)' : 'Library (RAG)'); libTitle.style.marginTop = '32px'; root.appendChild(libTitle);
+    root.appendChild(h('small', '', state.lang === 'de'
+      ? 'Große Referenzdokumente: werden gechunkt, eingebettet und mit Seiten-/Abschnittsmetadaten durchsuchbar.'
+      : 'Large reference documents: chunked, embedded and searchable with page/section metadata.'));
+    const libList = h('div'); root.appendChild(libList);
+    api('/api/library').then(docs => {
+      for (const d of docs) {
+        const card = h('div', 'source-card'); card.append(h('strong', '', d.title || d.filename), h('small', '', `${d.page_count} pages · ${d.chunk_count} chunks`));
+        const open = h('button', '', state.lang === 'de' ? 'Öffnen' : 'Open');
+        open.onclick = () => { $('draft-view').classList.add('hidden'); $('pdf-frame').src = `/api/library/${d.file_id}/file#toolbar=0&navpanes=0&view=FitH`; $('pdf-frame').classList.remove('hidden'); $('empty-document').classList.add('hidden'); $('text-preview').classList.add('hidden'); $('document-title').textContent = d.title || d.filename; closeDrawer(); };
+        card.appendChild(open); libList.appendChild(card);
+      }
+    }).catch(() => {});
+    const libLabel = h('label', 'button-secondary', state.lang === 'de' ? '＋ Zur Bibliothek hinzufügen' : '＋ Add to library');
+    const libInput = h('input'); libInput.type = 'file'; libInput.accept = '.pdf,.docx,.txt,.md'; libInput.hidden = true; libLabel.appendChild(libInput);
+    libInput.onchange = async () => {
+      const file = libInput.files[0]; if (!file) return;
+      const status = h('small', '', state.lang === 'de' ? `Indexiere ${file.name} …` : `Indexing ${file.name} …`); root.insertBefore(status, libLabel.nextSibling);
+      try { const form = new FormData(); form.append('file', file); const r = await api('/api/library', { method: 'POST', body: form }); status.textContent = `${r.filename}: ${r.status} · ${r.page_count} pages · ${r.chunk_count} chunks`; setTimeout(renderDrawer, 1200); }
+      catch (error) { status.textContent = error.message; status.className = 'settings-error'; }
+    };
+    root.appendChild(libLabel);
+    const risTitle = h('h3', '', 'RIS law check'); risTitle.style.marginTop = '32px'; root.appendChild(risTitle);
+    const risForm = h('form', 'drawer-input');
+    const law = h('input'); law.placeholder = 'KSchG'; law.value = 'KSchG'; law.style.maxWidth = '75px';
+    const para = h('input'); para.placeholder = '§'; para.value = '6'; para.style.maxWidth = '55px';
+    const date = h('input'); date.type = 'date'; date.value = new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Vienna', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const lookup = h('button', '', 'Fetch'); risForm.append(law, para, date, lookup); root.appendChild(risForm);
+    risForm.onsubmit = async e => { e.preventDefault(); try {
+      const data = await api(`/api/ris?law=${encodeURIComponent(law.value)}&paragraph=${encodeURIComponent(para.value)}&as_of=${date.value}`);
+      const card = h('div', 'source-card'); card.append(h('strong', '', `${data.law} § ${data.paragraph}`), h('small', '', `${data.as_of} · Datenquelle: RIS`));
+      const link = h('a', 'link', data.citation_url); link.href = data.citation_url; link.target = '_blank'; card.append(link, h('div', 'result-text', data.text.slice(0, 3500))); root.appendChild(card);
+    } catch (error) { root.appendChild(h('p', '', error.message)); } };
+  }
+}
+async function searchSources() {
+  if (!state.query) return;
+  try {
+    const data = await api(`/api/sessions/${state.sid}/search`, {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ query: state.query, offset: state.offset }),
+    });
+    state.results.push(...data.results); state.offset = data.next_offset; renderDrawer();
+  } catch (error) { $('drawer-content').appendChild(h('p', '', error.message)); }
+}
+async function loadDomains() {
+  try {
+    const list = await api('/api/domains'); const sel = $('domain-select'); sel.replaceChildren();
+    for (const d of list) { const o = h('option', '', d.title); o.value = d.id; o.title = d.description; sel.appendChild(o); }
+  } catch { /* domain list is optional */ }
+}
+async function init() {
+  applyLang();
+  await loadDomains();
+  state.sessions = JSON.parse(localStorage.getItem('clause-studio-sessions') || '[]');
+  const current = new URLSearchParams(location.search).get('session') || localStorage.getItem('clause-studio-current');
+  try { if (current) await loadSession(current); else await newSession(); } catch { await newSession(); }
+  await refreshHealth();
+}
+async function refreshHealth() {
+  try {
+    const status = await api('/api/health'); state.health = status;
+    $('status').textContent = status.agent_ready ? t('ready') : t('connect');
+    $('status').prepend(h('span', `status-dot ${status.agent_ready ? '' : 'off'}`));
+  } catch { $('status').textContent = 'Service unavailable'; }
+}
+$('new-session').onclick = newSession;
+$('lang-toggle').onclick = () => { state.lang = state.lang === 'de' ? 'en' : 'de'; try { localStorage.setItem('clause-studio-lang', state.lang); } catch {} applyLang(); };
+$('start-create').onclick = () => { state.mode = 'create'; updateMode(); $('message-input').placeholder = 'Describe the contract you want to create...'; $('message-input').focus(); };
+$('start-review').onclick = () => { state.mode = 'review'; updateMode(); $('file-input').click(); };
+$('send').onclick = send;
+$('message-input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); send(); } };
+$('file-input').onchange = e => upload(e.target.files[0]);
+$('stage-file-input').onchange = e => upload(e.target.files[0]);
+$('open-workspace').onclick = () => openDrawer('sources');
+$('open-sources').onclick = () => openDrawer('sources');
+$('open-skills').onclick = () => openDrawer('skills');
+$('open-settings').onclick = () => openDrawer('settings');
+$('close-drawer').onclick = closeDrawer;
+$('drawer-backdrop').onclick = closeDrawer;
+for (const b of document.querySelectorAll('.drawer-tabs button')) b.onclick = () => openDrawer(b.dataset.tab);
+init();

@@ -1,0 +1,114 @@
+# Clause Studio – the $15-an-hour expert
+
+A domain-agnostic agent that lets a non-expert finish a professional task:
+**Task → Understand → Decide → Done**, with a verifiable, cited report.
+
+A domain is only a JSON file in [`domains/`](domains/):
+
+| Part | What it says | Example (`consumer_contract.json`) |
+|---|---|---|
+| `parameters` | what we must know, per mode, with allowed sources | `contract_date` (sources: input, file, user) |
+| sources | `input` / `profile` / `file` (RAG page) / `user` + allowed RIS `laws` | `["KSchG", "ABGB", "MRG"]` |
+| `clause_rules` | **unverified** search hints clause → paragraph, with `verify_terms` checked against live RIS text | price change → KSchG § 6 Abs. 1 Z 5 |
+| `output` | report sections, `depends_on` parameters, `requires_citation` | `assessment` needs citations |
+
+Domain B ([`event_permit_carinthia.json`](domains/event_permit_carinthia.json)) is a config-only draft: it collects the event facts and refuses permit statements until an official source is retrieved.
+
+## Run (≈ 3 minutes)
+
+```powershell
+python -m venv .venv
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+Copy-Item .env.example .env          # optional: Bubble RAG / Office MCP values
+.\.venv\Scripts\python.exe scripts\warm_ris_cache.py   # caches RIS texts for offline use
+.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8765
+```
+
+Open `http://127.0.0.1:8765/`. Keep it on localhost (no multi-user auth).
+
+### Sign in with your own accounts (no API keys)
+
+- **Claude account (default):** the app runs the official Claude Code CLI (`claude -p`) with your own login.
+  The CLI ships with `claude-agent-sdk`; sign in once:
+  `.\.venv\Lib\site-packages\claude_agent_sdk\_bundled\claude.exe auth login`
+- **ChatGPT account (Codex):** Settings → *Connect ChatGPT* (device code), or once in a terminal:
+  `& "$env:LOCALAPPDATA\OpenAI\Codex\bin\<version>\codex.exe" login`.
+  The Codex desktop app's binary is found automatically; set `CODEX_BIN` otherwise.
+
+Choose the runner in **Settings**. API-key runners remain available as an option but are not needed.
+Before the demo, check a provider live (≈1 minute): `.\.venv\Scripts\python.exe scripts\demo_check.py [claude_account|codex_account]`.
+Speed: the Claude runner uses `--effort low` by default (`CLAUDE_EFFORT`, ≈25 % faster in our runs); answers take ~10–25 s.
+These are personal, local logins on your own machine; do not host this app for other users with your account.
+
+## How a turn works
+
+1. The engine loads the domain config and the session state (`data/<sid>/state.json`), fills parameters from the profile.
+2. The model (Claude Code or Codex) gets the schema, known/missing parameters and **only** these tools (stdio MCP, [`app/codex_tools.py`](app/codex_tools.py)):
+   `search_chunks`, `open_file_page`, `fetch_ris`, `web_fetch` (https, only the domain's `web_sources` allowlist),
+   `ask_user`, `remember_preference`, `analyze_files` (Bubble Pro file analysis), `run_python_analysis` (local Docker fallback).
+   Every retrieved source is logged to `data/<sid>/evidence.jsonl`.
+3. The engine checks the answer ([`app/domain.py`](app/domain.py)):
+   - parameter values only from allowed sources; file sources must have been opened
+   - missing required parameter + uploaded files + no search yet → one retry that must search; then **ask the user** (no draft on guesses)
+   - every citation must match logged evidence; RIS citations must be for the relevant date (contract date).
+     If the user just gave/corrected the date, the engine fetches that version itself, and quotes must appear verbatim in it
+   - a cited Abs./Z. must exist in the RIS XML structure and contain the quote, otherwise it is removed from the label;
+     web citations need a fetched page and a verbatim quote
+   - at most one question per turn (the model's question if it is a single one, else the configured question)
+   - statements in `requires_citation` sections without a verified citation are removed; if nothing cited remains → **refusal**
+   - when a parameter changes, only sections whose `depends_on` includes it are replaced
+4. Output: chat reply + facts panel (parameters, missing, mapping checks, steps) + PDF report with numbered sources and "Datenquelle: RIS (CC BY 4.0)".
+
+RIS: OGD API v2.6, law selected by *Gesetzesnummer*, paragraph selected by its ELI path (`/P6/` vs `/P6a/`), version by `Fassung.FassungVom`. Results are cached in `data/ris_cache/` and used when offline.
+
+## Tests
+
+```powershell
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```
+
+`tests/test_core.py`: RIS fetch (MRG § 1, KSchG § 6 vs § 6a, ABGB § 879 vs § 879a, historic version), clause→paragraph mapping verified against RIS text, Abs./Z. checks, web citations, missing-parameter → search → question loop, citation rejection/refusal, partial update, second domain.
+`tests/test_rag.py`: library ingest of a 60-page PDF, hybrid search hit on the right page, ±5 window, widening 5→10→20, RRF formula, delete.
+
+## Library RAG (copied from the Bubble Local RAG)
+
+Big reference documents (e.g. 200-page PDFs) live in a local library index under `data/rag/`, built from the Bubble RAG components:
+
+| Step | Component |
+|---|---|
+| extract | PyMuPDF → elements `{type: Title/NarrativeText/ListItem, text, page_number}` (headings by font size/bold) – [`app/rag/extract.py`](app/rag/extract.py) |
+| chunk | Bubble `ImprovedChunker`, copied verbatim (section-aware, page numbers, section path, metadata context prefix) – [`app/rag/improved_chunker.py`](app/rag/improved_chunker.py) |
+| embed | `text-embedding-3-large` via any OpenAI-compatible `/embeddings` (`OPENAI_API_KEY`) |
+| store | Qdrant local mode (vectors + payload: file, title, pages, section) + SQLite FTS5 (lexical) |
+| search | semantic + lexical fused with RRF k=60 (Bubble `_fuse_hybrid_results`); a hit spanning several pages is centred on the page that matches the query |
+| read | `open_file_page` returns ±5 pages around the hit from the stored original; reading the same spot again widens to ±10, then ±20 (`RAG_WINDOW_STEPS`) |
+
+```powershell
+.\.venv\Scripts\python.exe scripts\ingest_library.py "C:\docs\Mietrecht_Kommentar.pdf" --title "Mietrecht Kommentar"
+.\.venv\Scripts\python.exe scripts\ingest_library.py "C:\docs\folder"        # all PDFs/DOCX/TXT/MD
+.\.venv\Scripts\python.exe scripts\ingest_library.py --list
+.\.venv\Scripts\python.exe scripts\ingest_library.py --search "Kaution Rückzahlung"
+```
+
+Or in the UI: Sources → *Add to library*. Session uploads (the contract under review) stay in the per-conversation store; `search_chunks` searches both.
+If the embedding key is missing, library search fails with a clear message (no silent fallback).
+
+**Code interpreter:** the Bubble Pro file analysis service (`POST {BUBBLE_ANALYSIS_URL}/analyze`, multipart question + files ≤ 5) is still used remotely via `analyze_files`; untested here because the service was not running.
+
+## UI language
+
+The header toggle switches the UI between German and English; replies and the configured questions follow it.
+
+## Data handling
+
+Messages and retrieved evidence are sent to Anthropic (Claude) or OpenAI (Codex) for processing. Library chunks and search queries are sent to the embedding provider (OpenAI by default) when indexing and searching. Uploads stay local until a tool selects their text. RIS queries go to the Austrian government API. `OFFICE_MCP_URL`/`OFFICE_MCP_TOKEN` enable editable Word output. `run_python_analysis` uses local Docker (`python:3.13-slim`, no network).
+
+## Code map
+
+- `domains/*.json` – domain configs (the only thing a new domain needs)
+- `app/domain.py` – engine: state, prompt, parameter merge, citation verification, refusal, partial updates
+- `app/runners.py` – Claude Code CLI runner + dispatch; `app/codex_agent.py` – Codex CLI runner
+- `app/codex_tools.py` – shared MCP tool server (logs evidence); `app/evidence.py` – evidence log
+- `app/rag/` – library RAG (Bubble chunker, extraction, Qdrant + FTS5, RRF, page windows); `scripts/ingest_library.py`
+- `app/services.py` – RIS (with cache), official web pages, Bubble file analysis, Office MCP; `app/store.py` – session uploads, memory
+- `app/providers.py` – CLI discovery and login status; `app/main.py` – HTTP API; `static/` – UI

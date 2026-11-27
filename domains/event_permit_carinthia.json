@@ -1,0 +1,42 @@
+{
+  "id": "event_permit_carinthia",
+  "title": "Event permits in Carinthia (draft domain)",
+  "description": "Collect the facts needed to check permits for an event in Carinthia. Permit rules are not yet sourced: legal statements are refused until a source (uploaded official document in the RAG) is retrieved.",
+  "laws": [],
+  "web_sources": ["ktn.gv.at", "oesterreich.gv.at", "usp.gv.at", "ris.bka.gv.at"],
+  "ris_date_parameter": "event_date",
+  "parameters": [
+    {"name": "event_name", "label": "Event name", "required_in": ["review", "create"], "sources": ["input", "user"],
+     "question": {"de": "Wie heißt die Veranstaltung?", "en": "What is the event called?"}},
+    {"name": "municipality", "label": "Municipality in Carinthia", "required_in": ["review", "create"], "sources": ["input", "profile", "user"],
+     "profile_key": "municipality",
+     "question": {"de": "In welcher Kärntner Gemeinde findet die Veranstaltung statt?", "en": "In which Carinthian municipality does the event take place?"}},
+    {"name": "event_date", "label": "Date (YYYY-MM-DD)", "required_in": ["review", "create"], "sources": ["input", "user"], "format": "date",
+     "question": {"de": "An welchem Datum findet sie statt?", "en": "On what date does it take place?"}},
+    {"name": "expected_attendees", "label": "Expected attendees", "required_in": ["review", "create"], "sources": ["input", "user"],
+     "question": {"de": "Wie viele Besucherinnen und Besucher erwarten Sie gleichzeitig?", "en": "How many people do you expect at the same time?"}},
+    {"name": "venue_type", "label": "Indoor / outdoor, public ground?", "required_in": ["review", "create"], "sources": ["input", "user"],
+     "question": {"de": "Findet sie drinnen oder im Freien statt, und auf öffentlichem Grund?", "en": "Is it indoors or outdoors, and on public ground?"}},
+    {"name": "alcohol_served", "label": "Alcohol served (yes/no)", "required_in": ["review", "create"], "sources": ["input", "user"],
+     "question": {"de": "Wird Alkohol ausgeschenkt?", "en": "Will alcohol be served?"}},
+    {"name": "amplified_music", "label": "Amplified music (yes/no)", "required_in": [], "sources": ["input", "user"],
+     "question": {"de": "Gibt es verstärkte Musik?", "en": "Will there be amplified music?"}}
+  ],
+  "clause_rules": [],
+  "output": {
+    "review": {
+      "title": {"de": "Genehmigungs-Check: {event_name}", "en": "Permit check: {event_name}"},
+      "sections": [
+        {"id": "facts", "title": {"de": "Erfasste Angaben", "en": "Facts collected"}, "requires_citation": false,
+         "depends_on": ["event_name", "municipality", "event_date", "expected_attendees", "venue_type", "alcohol_served", "amplified_music"],
+         "instruction": "List the collected facts only."},
+        {"id": "permits", "title": {"de": "Erforderliche Meldungen/Genehmigungen", "en": "Required notifications/permits"}, "requires_citation": true,
+         "depends_on": ["municipality", "expected_attendees", "venue_type", "alcohol_served", "amplified_music"],
+         "instruction": "Only permits stated in a retrieved official source (search_chunks/open_file_page). If none was retrieved, write nothing."}
+      ]
+    },
+    "create": {"title": {"de": "Genehmigungs-Check: {event_name}", "en": "Permit check: {event_name}"}, "sections": []}
+  },
+  "disclaimer": {"de": "Entwurfs-Domäne: Genehmigungsregeln werden nur aus abgerufenen offiziellen Quellen genannt.",
+                 "en": "Draft domain: permit rules are only stated from retrieved official sources."}
+}

@@ -1,0 +1,164 @@
+{
+  "id": "consumer_contract",
+  "title": "Austrian consumer contract clause review",
+  "description": "Review a clause in a consumer contract (or draft a simple contract) against KSchG, ABGB and MRG.",
+  "laws": ["KSchG", "ABGB", "MRG"],
+  "web_sources": ["ris.bka.gv.at", "oesterreich.gv.at", "konsumentenfragen.at"],
+  "ris_date_parameter": "contract_date",
+  "parameters": [
+    {
+      "name": "contract_type",
+      "label": "Contract type",
+      "required_in": ["review", "create"],
+      "sources": ["input", "file", "user"],
+      "question": {"de": "Um welche Art von Vertrag geht es (z. B. Mietvertrag, Fitnessstudio, Handyvertrag)?",
+                   "en": "What kind of contract is it (e.g. tenancy, gym membership, mobile phone plan)?"}
+    },
+    {
+      "name": "consumer_status",
+      "label": "Consumer contract (private person vs. business)",
+      "required_in": ["review", "create"],
+      "sources": ["input", "profile", "user"],
+      "profile_key": "consumer_status",
+      "question": {"de": "Sind Sie bei diesem Vertrag Privatperson und Ihr Vertragspartner ein Unternehmen (ja/nein)?",
+                   "en": "In this contract, are you a private person and the other side a business (yes/no)?"}
+    },
+    {
+      "name": "contract_date",
+      "label": "Date the contract was concluded (YYYY-MM-DD)",
+      "required_in": ["review"],
+      "sources": ["input", "file", "user"],
+      "format": "date",
+      "question": {"de": "An welchem Datum wurde der Vertrag abgeschlossen? (Damit prüfe ich die damals geltende Gesetzesfassung.)",
+                   "en": "On what date was the contract concluded? (I use it to check the version of the law in force then.)"}
+    },
+    {
+      "name": "clause_text",
+      "label": "Clause under review (verbatim)",
+      "required_in": ["review"],
+      "sources": ["input", "file", "user"],
+      "search_hint": "Klausel Entgelt Preis Kündigung Haftung Schiedsgericht",
+      "question": {"de": "Bitte fügen Sie die Klausel, die ich prüfen soll, wörtlich ein (oder laden Sie den Vertrag hoch).",
+                   "en": "Please paste the clause you want me to check, word for word (or upload the contract)."}
+    },
+    {
+      "name": "counterparty",
+      "label": "Business / counterparty",
+      "required_in": [],
+      "sources": ["input", "file", "user"],
+      "question": {"de": "Wer ist Ihr Vertragspartner?", "en": "Who is the other party?"}
+    },
+    {
+      "name": "parties",
+      "label": "Parties (names and roles)",
+      "required_in": ["create"],
+      "sources": ["input", "profile", "user"],
+      "question": {"de": "Wer sind die Vertragsparteien (Name, Rolle)?", "en": "Who are the parties (name, role)?"}
+    },
+    {
+      "name": "subject",
+      "label": "Subject of the contract",
+      "required_in": ["create"],
+      "sources": ["input", "user"],
+      "question": {"de": "Was ist der Vertragsgegenstand?", "en": "What is the subject of the contract?"}
+    },
+    {
+      "name": "price",
+      "label": "Price / fee",
+      "required_in": ["create"],
+      "sources": ["input", "user"],
+      "question": {"de": "Welches Entgelt wird vereinbart?", "en": "What price or fee is agreed?"}
+    },
+    {
+      "name": "start_date",
+      "label": "Start date (YYYY-MM-DD)",
+      "required_in": ["create"],
+      "sources": ["input", "user"],
+      "format": "date",
+      "question": {"de": "Ab wann soll der Vertrag gelten?", "en": "From what date should the contract apply?"}
+    }
+  ],
+  "clause_rules": [
+    {
+      "id": "price_change_unilateral",
+      "status": "unverified",
+      "description": "Business may raise the price on its own demand",
+      "keywords": ["preis", "entgelt", "gebühr", "erhöh", "anpass", "price", "fee", "increase"],
+      "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 1 Z 5",
+      "verify_terms": ["höheres als das bei der Vertragsschließung bestimmte Entgelt"]
+    },
+    {
+      "id": "stricter_form",
+      "status": "unverified",
+      "description": "Consumer notices require a form stricter than writing (e.g. registered letter)",
+      "keywords": ["eingeschrieben", "einschreiben", "notariell", "registered letter"],
+      "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 1 Z 4",
+      "verify_terms": ["strengeren Form als der Schriftform"]
+    },
+    {
+      "id": "arbitration",
+      "status": "unverified",
+      "description": "Disputes decided by arbitrators",
+      "keywords": ["schiedsgericht", "schiedsrichter", "schiedsverfahren", "arbitration", "arbitrator"],
+      "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 2 Z 7",
+      "verify_terms": ["Schiedsrichter"]
+    },
+    {
+      "id": "intransparent_terms",
+      "status": "unverified",
+      "description": "Clause in standard terms is unclear or incomprehensible",
+      "keywords": ["agb", "allgemeine geschäftsbedingungen", "vertragsformblatt", "terms and conditions"],
+      "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 3",
+      "verify_terms": ["unklar oder unverständlich abgefaßt"]
+    },
+    {
+      "id": "gross_disadvantage_standard_terms",
+      "status": "unverified",
+      "description": "Ancillary clause in standard terms grossly disadvantages one party",
+      "keywords": ["agb", "allgemeine geschäftsbedingungen", "haftung", "ausgeschlossen", "liability"],
+      "law": "ABGB", "paragraph": "879", "pinpoint": "Abs. 3",
+      "verify_terms": ["gröblich benachteiligt"]
+    },
+    {
+      "id": "tenancy_scope",
+      "status": "unverified",
+      "description": "Tenancy of a flat or business premises – check whether MRG applies",
+      "keywords": ["miete", "mietvertrag", "mieter", "vermieter", "wohnung", "mietzins", "tenant", "landlord"],
+      "law": "MRG", "paragraph": "1", "pinpoint": "Abs. 1",
+      "verify_terms": ["Miete von Wohnungen"]
+    }
+  ],
+  "output": {
+    "review": {
+      "title": {"de": "Klauselprüfung: {contract_type}", "en": "Clause review: {contract_type}"},
+      "sections": [
+        {"id": "summary", "title": {"de": "Ergebnis", "en": "Result"}, "requires_citation": true,
+         "depends_on": ["clause_text", "consumer_status", "contract_date", "contract_type"],
+         "instruction": "Two or three sentences: is the clause likely not binding/void and why. Every sentence cites a source."},
+        {"id": "clause", "title": {"de": "Geprüfte Klausel", "en": "Clause reviewed"}, "requires_citation": false,
+         "depends_on": ["clause_text"],
+         "instruction": "Quote the clause verbatim as given by the user or the file (cite the file page if from a file)."},
+        {"id": "assessment", "title": {"de": "Bewertung", "en": "Assessment"}, "requires_citation": true,
+         "depends_on": ["clause_text", "consumer_status", "contract_date", "contract_type"],
+         "instruction": "Compare the clause with the fetched paragraph text. Quote the decisive words of the law."},
+        {"id": "next_steps", "title": {"de": "Nächste Schritte", "en": "Next steps"}, "requires_citation": false,
+         "depends_on": ["consumer_status", "contract_type"],
+         "instruction": "Practical steps for a non-lawyer (e.g. object in writing, contact consumer advice). No new legal claims."}
+      ]
+    },
+    "create": {
+      "title": {"de": "Vertragsentwurf: {contract_type}", "en": "Contract draft: {contract_type}"},
+      "refuse_if_uncited": false,
+      "sections": [
+        {"id": "parties", "title": {"de": "Vertragsparteien", "en": "Parties"}, "requires_citation": false, "depends_on": ["parties"]},
+        {"id": "subject", "title": {"de": "Vertragsgegenstand und Entgelt", "en": "Subject and price"}, "requires_citation": false, "depends_on": ["subject", "price"]},
+        {"id": "term", "title": {"de": "Beginn und Dauer", "en": "Start and duration"}, "requires_citation": false, "depends_on": ["start_date"]},
+        {"id": "legal_notes", "title": {"de": "Rechtliche Hinweise", "en": "Legal notes"}, "requires_citation": true,
+         "depends_on": ["consumer_status", "contract_type", "start_date"],
+         "instruction": "Only statements backed by fetched RIS text, e.g. why a price-change clause must meet KSchG requirements."}
+      ]
+    }
+  },
+  "disclaimer": {"de": "Automatisch erstellte Prüfung auf Basis der zitierten Quellen. Keine Rechtsberatung – bei Zweifeln wenden Sie sich an eine Konsumentenberatung oder eine Anwältin/einen Anwalt.",
+                 "en": "Automatically generated from the cited sources. Not legal advice – if in doubt, contact a consumer advice centre or a lawyer."}
+}

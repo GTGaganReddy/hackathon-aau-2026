@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Contract Workspace</title>
+  <link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand"><span class="brand-mark">§</span><span>Clause<br><strong>Studio</strong></span></div>
+      <button class="rail-new" id="new-session">＋ <span>New conversation</span></button>
+      <div class="rail-label">RECENT</div>
+      <div id="session-list" class="session-list"></div>
+      <div class="rail-bottom">
+        <button class="rail-link" id="open-workspace">◇ <span>Workspace</span></button>
+        <button class="rail-link" id="open-skills">✦ <span>How it works</span></button>
+        <button class="rail-link" id="open-settings">⚙ <span>Settings</span></button>
+      </div>
+    </aside>
+
+    <main class="chat-pane">
+      <header class="chat-header">
+        <div><div class="eyebrow">LEGAL DOCUMENT WORKSPACE</div><h1>Good evening<span class="period">.</span></h1></div>
+        <div style="display:flex;gap:10px;align-items:center"><button id="lang-toggle" class="button-secondary" title="Sprache / Language">DE</button><div class="status" id="status"><span class="status-dot"></span> Checking services</div></div>
+      </header>
+      <div class="chat-scroll" id="chat-scroll">
+        <div class="welcome" id="welcome">
+          <div class="welcome-icon">✦</div>
+          <h2>What would you like to work on?</h2>
+          <p>Create a contract from your details, or upload one to check clauses and prepare a revised draft.</p>
+          <div class="action-grid">
+            <button class="action-card" id="start-create"><span class="action-icon">✍</span><strong>Create a contract</strong><small>Start with a few essential details</small><span class="action-arrow">↗</span></button>
+            <button class="action-card" id="start-review"><span class="action-icon">▤</span><strong>Review a contract</strong><small>Find issues and suggested changes</small><span class="action-arrow">↗</span></button>
+          </div>
+        </div>
+        <div id="messages" class="messages"></div>
+      </div>
+      <div class="compose-wrap">
+        <div class="mode-row"><span id="mode-label" class="mode-pill">Review mode</span><select id="domain-select" class="mode-pill" title="Domain config"></select><span class="compose-hint">Sources are shown with each finding</span></div>
+        <div class="composer">
+          <textarea id="message-input" rows="2" placeholder="Ask about a contract, or describe what you need..."></textarea>
+          <div class="compose-actions">
+            <label class="attach" title="Attach a PDF, Word or text file">＋<input id="file-input" type="file" accept=".pdf,.docx,.txt" hidden></label>
+            <span id="attachment-name" class="attachment-name"></span>
+            <button id="send" class="send" title="Send">↑</button>
+          </div>
+        </div>
+        <p class="footnote">Drafts are for review. Check important terms before use.</p>
+      </div>
+    </main>
+
+    <section class="document-pane">
+      <header class="document-header"><div><div class="eyebrow">DOCUMENT WORKSPACE</div><h2 id="document-title">Your document</h2></div><div class="document-actions"><a id="office-viewer" class="button-secondary hidden" target="_blank" rel="noopener noreferrer">Open editor ↗</a><a id="download" class="button-secondary hidden" download="draft.pdf">↓ Download PDF</a><button id="open-sources" class="button-secondary">☷ Sources</button></div></header>
+      <div class="document-stage" id="document-stage">
+        <div class="empty-document" id="empty-document">
+          <div class="paper-ghost"><span></span><span></span><span></span><span></span><span></span></div>
+          <h3>A space for the work itself</h3>
+          <p>Upload a contract to inspect it here. A new draft will appear as a PDF when it is ready.</p>
+          <label class="upload-button">Upload contract<input id="stage-file-input" type="file" accept=".pdf,.docx,.txt" hidden></label>
+        </div>
+        <iframe id="pdf-frame" class="hidden" title="Document preview"></iframe>
+        <div id="text-preview" class="text-preview hidden"></div>
+        <div id="draft-view" class="draft-view hidden"></div>
+      </div>
+      <div class="document-footer"><span><span class="tiny-dot"></span> Local demo workspace</span><span id="page-hint">Select a source to inspect its pages</span></div>
+    </section>
+  </div>
+
+  <div id="drawer-backdrop" class="drawer-backdrop hidden"></div>
+  <aside id="drawer" class="drawer hidden" aria-label="Workspace details">
+    <div class="drawer-head"><div><div class="eyebrow">BEHIND THE WORK</div><h2 id="drawer-title">Workspace</h2></div><button id="close-drawer" class="close" aria-label="Close">×</button></div>
+    <div class="drawer-tabs"><button data-tab="sources" class="active">Sources</button><button data-tab="skills">Skills</button><button data-tab="memory">Memory</button><button data-tab="settings">Settings</button></div>
+    <div id="drawer-content" class="drawer-content"></div>
+  </aside>
+  <script src="/static/app.js"></script>
+</body>
+</html>
