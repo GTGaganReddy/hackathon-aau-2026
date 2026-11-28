@@ -95,13 +95,20 @@ These are personal, local logins on your own machine; do not host this app for o
 
 ## How a turn works
 
-1. The engine loads the domain config and the session state (`data/<sid>/state.json`), fills parameters from the profile.
-2. The model (Claude Code or Codex) gets the schema, known/missing parameters and **only** these tools (stdio MCP, [`app/codex_tools.py`](app/codex_tools.py)):
+1. The engine loads the domain config and the session state (`data/<sid>/state.json`), fills parameters from the profile,
+   and builds the agent's **workspace** ([`app/workspace.py`](app/workspace.py)), a read-only folder in the system temp dir:
+   every uploaded page as text (`uploads/<file_id>__<name>/page-NNN.txt`), the domain's **skills** (`domains/<id>/skills/*.md`,
+   playbooks the agent reads when they apply), `domain.json`, `state.json`, `profile.json` and the current draft.
+   The agent explores it with `Read`/`Grep`/`Glob` in as many steps as it needs (no shell, no writes, no web); each step is shown in the facts panel.
+   With an uploaded contract it reviews the whole document; it does not ask for a pasted clause (`waived_if_files` in the domain config).
+   It may also return `proposed_parameters` (facts the schema lacks); they are shown as agent-proposed and never gate or replace a schema parameter.
+2. The model (Claude Code or Codex) gets the schema, known/missing parameters, the workspace and these MCP tools (stdio MCP, [`app/codex_tools.py`](app/codex_tools.py)):
    `search_chunks`, `open_file_page`, `fetch_ris`, `web_fetch` (https, only the domain's `web_sources` allowlist),
    `ask_user`, `remember_preference`, `analyze_files` (Bubble Pro file analysis), `run_python_analysis` (local Docker fallback).
    Every retrieved source is logged to `data/<sid>/evidence.jsonl`.
 3. The engine checks the answer ([`app/domain.py`](app/domain.py)):
-   - parameter values only from allowed sources; file sources must have been opened
+   - parameter values only from allowed sources; a file source must name a real page of an upload (or a library page that was opened);
+     a file citation counts only if its quote is verbatim on that page
    - missing required parameter + uploaded files + no search yet → one retry that must search; then **ask the user** (no draft on guesses)
    - every citation must match logged evidence; RIS citations must be for the relevant date (contract date).
      If the user just gave/corrected the date, the engine fetches that version itself, and quotes must appear verbatim in it

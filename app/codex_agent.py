@@ -8,6 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
+from . import workspace
 from .providers import codex_status, find_codex, get_key
 from .runners import TOOL_SERVER, tool_server
 from .store import Store
@@ -47,10 +48,12 @@ async def run_codex_agent(store: Store, sid: str, system: str, prompt: str, run_
             f"mcp_servers.{TOOL_SERVER}.default_tools_approval_mode=\"approve\"",
         ]
         answer = folder / "answer.json"
-        full_prompt = system + "\n\nNever read files outside your temporary workspace.\n\nTASK INPUT (JSON):\n" + prompt
+        work = workspace.path(sid)
+        full_prompt = (system + "\n\nYou are in a read-only workspace; read README.md first. Never read files outside "
+                       "this working directory.\n\nTASK INPUT (JSON):\n" + prompt)
         args = [codex, "exec", "--skip-git-repo-check",
                 "--sandbox", "read-only", "--ephemeral", "--output-last-message", str(answer),
-                "--cd", str(folder)]
+                "--cd", str(work if work.is_dir() else folder)]
         for setting in config:
             args += ["--config", setting]
         args += ["-"]

@@ -15,6 +15,7 @@ from keyring.errors import KeyringError
 
 SERVICE = "Clause Studio local demo"
 KEY_NAMES = {"anthropic": "anthropic-api-key", "openai": "openai-api-key"}
+ANSI = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 PROVIDERS = {"claude_account", "codex_account", "claude_api", "codex_api"}
 
 
@@ -32,6 +33,10 @@ def find_codex() -> str | None:
                             key=lambda p: p.stat().st_mtime, reverse=True)
         if candidates:
             return str(candidates[0])
+    for extra in (Path.home() / ".codex" / "bin" / "codex", Path("/Applications/Codex.app/Contents/Resources/codex"),
+                  Path("/usr/local/bin/codex"), Path("/opt/homebrew/bin/codex")):
+        if extra.is_file():
+            return str(extra)
     return None
 
 
@@ -175,6 +180,7 @@ class DeviceLogin:
         self.process = subprocess.Popen(
             [exe, "login", "--device-auth"],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
             text=True, encoding="utf-8", errors="replace", bufsize=1, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
         threading.Thread(target=self._read, daemon=True).start()
@@ -190,8 +196,9 @@ class DeviceLogin:
         with self.lock:
             output = self.output
         running = self.process is not None and self.process.poll() is None
+        output = ANSI.sub("", output)  # the CLI colours its output; escape codes broke the URL and code match
         match_url = re.search(r"https://[^\s<>\"']+", output)
-        match_code = re.search(r"\b[A-Z0-9]{4}-[A-Z0-9]{4,8}\b", output)
+        match_code = re.search(r"(?<![A-Za-z0-9])[A-Z0-9]{4}-[A-Z0-9]{4,8}(?![A-Za-z0-9])", output)
         return {
             "running": running,
             "url": match_url.group(0).rstrip(".,)") if match_url else None,
