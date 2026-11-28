@@ -97,6 +97,30 @@ Before the demo, check a provider live (≈1 minute): `.\.venv\Scripts\python.ex
 Speed: the Claude runner uses `--effort low` by default (`CLAUDE_EFFORT`, ≈25 % faster in our runs); answers take ~10–25 s.
 These are personal, local logins on your own machine; do not host this app for other users with your account.
 
+## The harness: skills, knowledge, grounding
+
+Everything the agent may use is assembled per turn into one read-only workspace ([`app/workspace.py`](app/workspace.py)).
+The agent first sees only an index (one line per item) and opens what the task needs (progressive disclosure).
+
+| What | Where (repo) | In the workspace |
+|---|---|---|
+| Shared skills, for every domain | `harness/skills/<name>/SKILL.md` | `skills/<name>/SKILL.md` |
+| Domain skills (same name overrides a shared one) | `domains/<id>/skills/<name>/SKILL.md` | `skills/<name>/SKILL.md` |
+| Domain know-how notes | `domains/<id>/knowledge/*.md` | `knowledge/notes/` |
+| Law library: every allowed paragraph fetched before, verbatim, in the version closest to the contract date | `data/ris_cache/` (local) | `knowledge/law/` |
+
+Skills use the [Agent Skills](https://github.com/anthropics/skills) format: a `SKILL.md` with `name` and a `description`
+that says *when* to use it. Knowledge notes have `title` and `description`. To add know-how to a domain, drop a file in.
+
+Grounding is enforced outside the model, in three layers:
+1. **Provenance**: a citation counts only if its source was really fetched (RIS for the contract date, allowed web page)
+   or its quote is verbatim on that page of the upload ([`app/domain.py`](app/domain.py)).
+2. **Support check**: after each review, a separate model call with no tools judges only "does this quote back this claim?"
+   Unsupported claims are removed, partly supported ones are marked ([`app/support.py`](app/support.py)).
+3. **Refusal**: if nothing sourced remains, the app refuses instead of answering.
+
+Knowledge is a map, not evidence: the agent uses it to find the right source quickly, then has to fetch and quote it.
+
 ## How a turn works
 
 1. The engine loads the domain config and the session state (`data/<sid>/state.json`), fills parameters from the profile,
@@ -170,6 +194,9 @@ Messages and retrieved evidence are sent to Anthropic (Claude) or OpenAI (Codex)
 ## Code map
 
 - `domains/*.json` – domain configs (the only thing a new domain needs)
+- `harness/skills/` – shared skills; `domains/<id>/skills/`, `domains/<id>/knowledge/` – domain skills and notes
+- `app/workspace.py` – the harness (workspace, skills, knowledge, law library); `app/support.py` – support check
+- `app/cases.py`, `static/lawyer.*` – lawyer review (Counsel desk at /lawyer)
 - `app/domain.py` – engine: state, prompt, parameter merge, citation verification, refusal, partial updates
 - `app/runners.py` – Claude Code CLI runner + dispatch; `app/codex_agent.py` – Codex CLI runner
 - `app/codex_tools.py` – shared MCP tool server (logs evidence); `app/evidence.py` – evidence log

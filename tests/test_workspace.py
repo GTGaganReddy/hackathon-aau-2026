@@ -47,10 +47,44 @@ class WorkspaceTests(unittest.TestCase):
         folder = next((root / "uploads").glob(f"{fid}__*"))
         self.assertIn("erhöhen", (folder / "page-002.txt").read_text(encoding="utf-8"))
         self.assertIn(fid, (root / "uploads" / "INDEX.md").read_text(encoding="utf-8"))
-        self.assertTrue((root / "skills" / "review-whole-contract.md").is_file())
-        self.assertIn("skills/review-whole-contract.md", (root / "README.md").read_text(encoding="utf-8"))
+        self.assertTrue((root / "skills" / "review-whole-contract" / "SKILL.md").is_file())
+        readme = (root / "README.md").read_text(encoding="utf-8")
+        self.assertIn("skills/review-whole-contract/SKILL.md", readme)
+        self.assertIn("skills/evidence-grounding/SKILL.md", readme)          # shared harness skill
+        self.assertIn("knowledge/notes/kschg-6-abs1-vs-abs2.md", readme)
+        self.assertTrue((root / "knowledge" / "notes" / "kschg-6-abs1-vs-abs2.md").is_file())
         self.assertIn("parameters", json.loads((root / "domain.json").read_text(encoding="utf-8")))
         self.assertFalse(str(root).startswith(str(main.ROOT)), "workspace must live outside the repo")
+
+    def test_harness_skills_index_and_override(self):
+        from app.workspace import frontmatter, skill_list
+        meta, body = frontmatter("---\nname: x\ndescription: Use when y.\n---\n# Body\n")
+        self.assertEqual((meta["name"], meta["description"], body.strip()), ("x", "Use when y.", "# Body"))
+        self.assertEqual(frontmatter("# no meta")[0], {})
+        skills = {s["name"]: s for s in skill_list("consumer_contract")}
+        self.assertEqual(skills["evidence-grounding"]["scope"], "shared")
+        self.assertEqual(skills["review-whole-contract"]["scope"], "domain")
+        self.assertTrue(all(s["description"].startswith("Use ") for s in skills.values()))  # tells the agent when to open it
+        self.assertIn("evidence-grounding", {s["name"] for s in skill_list("event_permit_carinthia")})  # every domain gets it
+
+    def test_law_library_picks_the_version_for_the_contract_date(self):
+        from app.workspace import law_library
+        cache = self.root / "ris_cache"
+        cache.mkdir()
+        for d in ("2020-01-01", "2024-03-01", "2026-11-28"):
+            (cache / f"KSchG_6_{d}.json").write_text(json.dumps({"law": "KSchG", "as_of": d, "text": d, "segments": [
+                {"abs": "1", "z": "5", "text": f"version {d}"}]}), encoding="utf-8")
+        (cache / "StGB_1_2024-03-01.json").write_text("{}", encoding="utf-8")   # not an allowed law
+        lib = law_library(cache, ["KSchG", "ABGB"], "2025-06-30")
+        self.assertEqual([(e["law"], e["paragraph"], e["data"]["as_of"]) for e in lib], [("KSchG", "6", "2024-03-01")])
+        self.assertEqual(law_library(cache, ["KSchG"], "2010-01-01")[0]["data"]["as_of"], "2020-01-01")  # earliest after
+        cfg, state = load_domain("consumer_contract"), load_state(self.root, self.sid, "consumer_contract")
+        state["params"]["contract_date"] = {"value": "2025-06-30", "source": {"type": "input"}}
+        root = workspace.build(self.store, self.sid, cfg, state, [])
+        law = (root / "knowledge" / "law" / "KSchG-6.md").read_text(encoding="utf-8")
+        self.assertIn("Z 5: version 2024-03-01", law)
+        self.assertIn('fetch_ris("KSchG", "6", "2025-06-30")', law)   # how to cite it for the contract date
+        self.assertIn("KSchG-6.md", (root / "knowledge" / "law" / "INDEX.md").read_text(encoding="utf-8"))
 
     def test_uploaded_contract_replaces_pasted_clause(self):
         cfg, state = load_domain("consumer_contract"), load_state(self.root, self.sid, "consumer_contract")
