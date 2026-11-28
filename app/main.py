@@ -18,7 +18,7 @@ import uuid
 from datetime import datetime
 
 from . import evidence
-from .domain import (apply_result, detect_lang, build_prompt, list_domains, load_domain, load_state, merge_parameters, param,
+from .domain import (apply_result, detect_lang, enrich_blocks, build_prompt, list_domains, load_domain, load_state, merge_parameters, param,
                      parse_payload, prefill_from_profile, ris_citations_to_fetch, save_state)
 from .pdf import render_pdf
 from .runners import run_model
@@ -185,12 +185,15 @@ def create_session() -> dict[str, str]:
 def get_session(sid: str) -> dict[str, Any]:
     try:
         draft = DATA / sid / "draft.pdf"
+        state = load_state(DATA, sid)
+        saved = (json.loads((DATA / sid / "draft.json").read_text(encoding="utf-8"))
+                 if (DATA / sid / "draft.json").is_file() else None)
+        if saved:  # personal-detail tags, also for drafts saved before tags existed
+            saved["blocks"] = enrich_blocks(load_domain(state["domain"]), saved.get("blocks", []), state.get("params", {}))
         return {"id": sid, "files": store.files(sid), "messages": store.messages(sid),
                 "preferences": store.preferences(sid),
                 "draft_url": f"/api/sessions/{sid}/draft.pdf" if draft.is_file() else None,
-                "draft": json.loads((DATA / sid / "draft.json").read_text(encoding="utf-8"))
-                         if (DATA / sid / "draft.json").is_file() else None,
-                "mode": load_state(DATA, sid).get("mode"), "domain": load_state(DATA, sid).get("domain")}
+                "draft": saved, "mode": state.get("mode"), "domain": state.get("domain")}
     except Exception as exc:
         raise fail(exc) from exc
 
@@ -303,7 +306,8 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
         run_evidence = evidence.read(DATA, sid, run_id)
         steps += [{k: e.get(k) for k in ("type", "query", "hits", "law", "paragraph", "as_of", "file_id", "pages", "question")
                    if e.get(k) is not None} for e in run_evidence]
-        merged = merge_parameters(cfg, state, payload, evidence.read(DATA, sid))
+        asked = next((m["text"] for m in reversed(history) if m["role"] == "assistant"), "")
+        merged = merge_parameters(cfg, state, payload, evidence.read(DATA, sid), message, asked)
         for law, paragraph, as_of in ris_citations_to_fetch(cfg, state, payload, evidence.read(DATA, sid)):
             try:
                 record = evidence.ris_record(await fetch_ris(law, paragraph, as_of))

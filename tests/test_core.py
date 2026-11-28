@@ -225,6 +225,37 @@ class EngineTests(unittest.TestCase):
         r2 = asyncio.run(main.run_turn(new_sid, "Neue Klausel prüfen", "review", None, "fake", runner2))
         self.assertNotIn("consumer_status", r2["missing"])  # not asked again
 
+    def test_line_provenance_tags(self):
+        from app.domain import merge_parameters
+        cfg, state = load_domain("consumer_contract"), load_state(self.root, self.sid, "consumer_contract")
+        asked = "Welches Entgelt wird vereinbart?"
+        payload = {"parameters": {"price": {"value": "EUR 1.200 pro Monat", "source": {"type": "input"}},
+                                  "parties": {"value": "Ich und AA GmbH", "source": {"type": "input"}}}}
+        merge_parameters(cfg, state, payload, [], "1200 alles inklusive", asked)
+        src = state["params"]["price"]["source"]
+        self.assertEqual((src["type"], src["asked"], src["said"]), ("user", asked, "1200 alles inklusive"))
+
+        # create mode: every block lists the facts it uses; unknown facts are dropped
+        for k in ("contract_type", "consumer_status", "subject", "start_date"):
+            state["params"][k] = {"value": "x" if k != "start_date" else "2026-12-01", "source": {"type": "input"}}
+        sections = {"subject": [{"type": "paragraph", "text": "Miete: EUR 1.200.", "facts": ["price", "unknown"]}],
+                    "parties": [{"type": "paragraph", "text": "Vermieter: AA GmbH.", "facts": ["parties"]}]}
+        r = apply_result(cfg, state, "create", {"reply": "ok", "sections": sections}, [], "Erstelle den Vertrag")
+        rent = next(b for b in r["blocks"] if b.get("text", "").startswith("Miete"))
+        self.assertEqual([f["name"] for f in rent["facts"]], ["price"])
+        self.assertEqual(rent["facts"][0]["source"]["asked"], asked)
+        self.assertEqual(rent["cites"], [])
+
+    def test_infer_personal_details_in_text(self):
+        from app.domain import infer_facts
+        cfg = load_domain("consumer_contract")
+        params = {"counterparty": {"value": "AA GmbH"}, "price": {"value": "EUR 1,200 per month, all inclusive"},
+                  "start_date": {"value": "2026-11-28"}, "parties": {"value": "Tenant: Max Muster; Landlord: AA GmbH"}}
+        self.assertEqual(sorted(infer_facts(cfg, "The monthly rent is EUR 1.200,00.", params)), ["price"])
+        self.assertEqual(infer_facts(cfg, "The tenancy commences on 28 November 2026.", params), ["start_date"])
+        self.assertEqual(sorted(infer_facts(cfg, "Landlord: AA GmbH; Tenant: Max Muster", params)), ["counterparty", "parties"])
+        self.assertEqual(infer_facts(cfg, "The Tenant shall use the Property with due care.", params), [])
+
     def test_second_domain_is_config_only(self):
         cfg = load_domain("event_permit_carinthia")
         state = load_state(self.root, self.sid, "event_permit_carinthia")

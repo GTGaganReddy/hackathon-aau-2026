@@ -190,13 +190,16 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "11. The document is shown on the right, never in the chat: when you return sections, 'reply' is at most two "
         "short sentences saying what you did or changed (e.g. 'I made the agreement more formal and added a deposit "
         "clause.'). Do not repeat the content, list sources or add disclaimers in the reply.\n"
+        "13. In every block, list in 'facts' the parameter names whose values the block uses (e.g. a rent clause "
+        "using the price: [\"price\"]; the parties block: [\"parties\", \"counterparty\"]). The app shows them as "
+        "provenance tags.\n"
         "12. current_draft is the document the user sees on the right and can download as PDF. When they ask to change, "
         "improve, shorten, translate or rephrase it, return the revised sections (same section ids). To keep a sourced "
         "statement you may reuse its existing cite id from current_draft.citations; new legal statements need new fetched sources.\n"
         "Output: ONLY one JSON object, no markdown fences:\n"
         '{"reply": "...", "parameters": {"<name>": {"value": "...", "source": {"type": "input|profile|file|user", '
         '"file_id": "...", "page": 1}}}, "question": null, '
-        '"sections": {"<section_id>": [{"type": "paragraph", "text": "...", "cite": ["c1"]}, '
+        '"sections": {"<section_id>": [{"type": "paragraph", "text": "...", "cite": ["c1"], "facts": ["price"]}, '
         '{"type": "bullets", "items": ["..."], "cite": ["c1"]}]}, '
         '"citations": [{"id": "c1", "type": "ris", "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 1 Z 5", '
         '"quote": "exact words"}, {"id": "c2", "type": "file", "file_id": "...", "page": 2, "quote": "exact words"}]}'
@@ -374,8 +377,10 @@ def _block_text(block: dict[str, Any]) -> str:
 
 
 def merge_parameters(cfg: dict[str, Any], state: dict[str, Any], payload: dict[str, Any],
-                     evidence: list[dict[str, Any]]) -> tuple[list[str], list[str]]:
-    """Accept parameter values only from allowed, checkable sources. Returns (changed, warnings)."""
+                     evidence: list[dict[str, Any]], message: str = "", asked: str = "") -> tuple[list[str], list[str]]:
+    """Accept parameter values only from allowed, checkable sources. Returns (changed, warnings).
+    Values the user gave are stored with what they said (and the agent's question, if it asked),
+    so the document can show where each personal detail came from."""
     old_values = {k: v.get("value") for k, v in state["params"].items()}
     warnings: list[str] = []
 
@@ -411,6 +416,14 @@ def merge_parameters(cfg: dict[str, Any], state: dict[str, Any], payload: dict[s
             except ValueError:
                 warnings.append(f"Ignored {name}: '{value}' is not a YYYY-MM-DD date")
                 continue
+        if value == old_values.get(name):
+            continue  # unchanged: keep the original provenance
+        source = {k: v for k, v in source.items() if k in {"type", "file_id", "page", "key"}}
+        if stype in {"input", "user"} and message:
+            source["said"] = message[:300]
+            if asked.strip().endswith("?"):
+                source["type"] = "user"          # answered a question from the agent
+                source["asked"] = asked.strip()[:300]
         state["params"][name] = {"value": value, "source": source}
     changed = sorted(k for k, v in state["params"].items() if v.get("value") != old_values.get(k))
     return changed, warnings
@@ -512,7 +525,10 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
                 citations[new] = {**v, "id": new}
                 if new not in new_ids:
                     new_ids.append(new)
-            blocks.append({**block, "cite": new_ids})
+            # personal details used in this line: only parameters that are actually known
+            facts = [f for f in block.get("facts", []) if isinstance(f, str)
+                     and str(state["params"].get(f, {}).get("value") or "").strip()]
+            blocks.append({**block, "cite": new_ids, "facts": facts})
         sections[sid_] = blocks
         updated.append(sid_)
     response.update({"dropped_claims": dropped, "kept_sections": kept, "updated_sections": updated})
@@ -537,10 +553,81 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
     response.update({
         "reply": short_reply(str(payload.get("reply") or ""), lang, bool(previous.get("sections"))),
         "draft_title": title,
-        "blocks": render_blocks(cfg, tpl, state["draft"], lang),
+        "blocks": render_blocks(cfg, tpl, state["draft"], lang, state["params"]),
         "citations": list(citations.values()),
     })
     return response
+
+
+MONTHS = {"en": ["January", "February", "March", "April", "May", "June", "July", "August", "September",
+                 "October", "November", "December"],
+          "de": ["Jänner", "Februar", "März", "April", "Mai", "Juni", "Juli", "August", "September",
+                 "Oktober", "November", "Dezember"]}
+NAME_STOP = {"The", "Der", "Die", "Das", "Ein", "Eine", "Tenant", "Landlord", "Mieter", "Mieterin", "Vermieter",
+             "Vermieterin", "Consumer", "Verbraucher", "Ich", "Und", "And", "Private", "Business"}
+
+
+def _value_tokens(value: str, is_date: bool) -> set[str]:
+    """Distinctive pieces of a user-given value that identify it in document text:
+    amounts (>= 3 digits), dates in common spellings, and multi-word names (e.g. 'AA GmbH', 'Max Muster')."""
+    v = str(value or "")
+    tokens: set[str] = set()
+    if is_date:
+        try:
+            d = date.fromisoformat(v[:10])
+        except ValueError:
+            return tokens
+        tokens |= {d.isoformat(), d.strftime("%d.%m.%Y"), f"{d.day}.{d.month}.{d.year}",
+                   f"{d.day} {MONTHS['en'][d.month - 1]} {d.year}", f"{MONTHS['en'][d.month - 1]} {d.day}, {d.year}",
+                   f"{d.day}. {MONTHS['de'][d.month - 1]} {d.year}", f"{d.day}. Januar {d.year}" if d.month == 1 else ""}
+        return {t.casefold() for t in tokens if t}
+    for n in re.findall(r"\d[\d.,']*\d", v):
+        digits = re.sub(r"[.,']", "", n)
+        if len(digits) >= 3:
+            tokens.add(digits)
+    for name in re.findall(r"\b[A-ZÄÖÜ][\w&-]*(?:\s+(?:GmbH|AG|KG|OG|e\.U\.|[A-ZÄÖÜ][\w&-]*))+", v):
+        words = name.split()
+        while words and words[0] in NAME_STOP:
+            words = words[1:]
+        if len(words) >= 2:
+            tokens.add(" ".join(words).casefold())
+    return tokens
+
+
+def infer_facts(cfg: dict[str, Any], text: str, params: dict[str, Any]) -> list[str]:
+    """Parameters whose user-given value visibly appears in this text (deterministic, no model)."""
+    plain = text.casefold()
+    digits_text = re.sub(r"(?<=\d)[.,'](?=\d{3}\b)", "", plain)  # 1.200 / 1,200 -> 1200
+    found = []
+    for name, item in params.items():
+        spec = param(cfg, name) or {}
+        tokens = _value_tokens(item.get("value", ""), spec.get("format") == "date")
+        if any((t in digits_text) if t.isdigit() else (t in plain) for t in tokens):
+            found.append(name)
+    return found
+
+
+def fact_entries(cfg: dict[str, Any], names: list[str], params: dict[str, Any]) -> list[dict[str, Any]]:
+    out = []
+    for name in dict.fromkeys(names):
+        item, p = params.get(name) or {}, param(cfg, name) or {}
+        if item.get("value"):
+            out.append({"name": name, "label": p.get("label", name), "value": item["value"], "source": item.get("source", {})})
+    return out
+
+
+def enrich_blocks(cfg: dict[str, Any], blocks: list[dict[str, Any]], params: dict[str, Any]) -> list[dict[str, Any]]:
+    """Add personal-detail tags to rendered blocks (also for drafts made before tags existed)."""
+    out = []
+    for b in blocks:
+        if b.get("type") in {"heading", "callout"}:
+            out.append(b)
+            continue
+        text = " ".join(str(i.get("text", i) if isinstance(i, dict) else i) for i in b.get("items", [])) or str(b.get("text", ""))
+        known = [f["name"] for f in b.get("facts", [])]
+        names = known + [n for n in infer_facts(cfg, text, params) if n not in known]
+        out.append({**b, "facts": fact_entries(cfg, names, params)})
+    return out
 
 
 class _Blank(dict):
@@ -548,8 +635,11 @@ class _Blank(dict):
         return ""
 
 
-def render_blocks(cfg: dict[str, Any], tpl: dict[str, Any], draft: dict[str, Any], lang: str) -> list[dict[str, Any]]:
-    """Flatten the draft into document blocks; append [n] markers for citations."""
+def render_blocks(cfg: dict[str, Any], tpl: dict[str, Any], draft: dict[str, Any], lang: str,
+                  params: dict[str, Any] | None = None) -> list[dict[str, Any]]:
+    """Flatten the draft into document blocks; append [n] markers for citations (PDF) and keep
+    per-line provenance (cites, facts) for the on-screen tags."""
+    draft_params = params or {}
     order = {cid: n for n, cid in enumerate(draft["citations"], 1)}
     blocks: list[dict[str, Any]] = []
     for spec in tpl.get("sections", []):
@@ -558,15 +648,21 @@ def render_blocks(cfg: dict[str, Any], tpl: dict[str, Any], draft: dict[str, Any
             continue
         blocks.append({"type": "heading", "text": spec["title"].get(lang) or spec["title"]["en"]})
         for b in content:
-            marks = "".join(f" [{order[c]}]" for c in b.get("cite", []) if c in order)
+            numbers = [order[c] for c in b.get("cite", []) if c in order]
+            marks = "".join(f" [{n}]" for n in numbers)  # numbered markers for the PDF
+            # per-line provenance for the on-screen tags: sources (by number) and personal details
+            # (the facts the model named, plus any known user-given value that visibly appears in the line)
+            text = " ".join(str(i.get("text", i) if isinstance(i, dict) else i) for i in b.get("items", [])) or str(b.get("text", ""))
+            names = list(b.get("facts", [])) + infer_facts(cfg, text, draft_params)
+            tags = {"cites": numbers, "facts": fact_entries(cfg, names, draft_params)}
             if b.get("type") == "bullets":
                 items = [str(i.get("text", i) if isinstance(i, dict) else i) for i in b.get("items", [])]
                 if items and marks:
                     items[-1] += marks
-                blocks.append({"type": "bullets", "items": items, "numbered": b.get("numbered", False)})
+                blocks.append({"type": "bullets", "items": items, "numbered": b.get("numbered", False), **tags})
             else:
                 blocks.append({"type": b.get("type", "paragraph") if b.get("type") in {"paragraph", "quote", "callout"} else "paragraph",
-                               "text": str(b.get("text", "")) + marks})
+                               "text": str(b.get("text", "")) + marks, **tags})
     if cfg.get("disclaimer"):
         blocks.append({"type": "callout", "text": cfg["disclaimer"].get(lang) or cfg["disclaimer"]["en"]})
     return blocks
