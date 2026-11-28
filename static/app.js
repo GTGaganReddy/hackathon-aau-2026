@@ -489,6 +489,7 @@ function findingName(f) { return `${f.clause ? tr('Klausel', 'Clause') + ' ' + f
 function findingTip(f, citations) {
   const laws = (f.cite || []).map(id => citations.find(c => c.id === id)).filter(Boolean);
   return [['tip-title', `${f.n} · ${findingName(f)}`], ['tip-attr', f.issue],
+    ['tip-hint', f.support === 'partial' ? tr('⚠ Die Quelle stützt das nur teilweise: ', '⚠ The source only partly supports this: ') + (f.support_note || '') : ''],
     ...laws.map(c => ['tip-quote', `${c.label}${c.quote ? ': „' + c.quote + '“' : ''}`]),
     ['tip-attr', f.revision ? tr('Geändert: ', 'Changed: ') + (f.revision.note || '') : ''],
     ['tip-hint', tr('Klicken: diese Klausel im Chat besprechen oder ändern', 'Click to discuss or fix this clause in the chat')]];
@@ -538,6 +539,7 @@ async function showFindings(draft = state.lastDraft?.draft) {
     const li = h('li', 'finding-item'); li.tabIndex = 0; li.id = `finding-${f.n}`;
     const title = h('span', 'finding-title', findingName(f));
     if (f.revision) title.appendChild(h('span', 'fix-state', tr('✓ geändert', '✓ changed')));
+    if (f.support === 'partial') { const w = h('span', 'partial-state', tr('⚠ nur teilweise belegt', '⚠ partly supported')); w.title = f.support_note || ''; title.appendChild(w); }
     li.append(h('span', 'flag-n', String(f.n)), title);
     const issue = h('span', 'finding-issue', f.issue || '');
     for (const id of f.cite || []) { const tag = citationTag(citations.find(c => c.id === id)); if (tag) { issue.append(' '); issue.appendChild(tag); } }

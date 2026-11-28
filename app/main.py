@@ -18,12 +18,12 @@ from dotenv import load_dotenv
 import uuid
 from datetime import datetime
 
-from . import cases, evidence, workspace
+from . import cases, evidence, support, workspace
 from .domain import (apply_result, detect_lang, enrich_blocks, build_prompt, list_domains, load_domain, load_state, merge_parameters, param,
                      parse_payload, prefill_from_profile, ris_citations_to_fetch, ris_date, save_state,
                      verify_citations)
 from .pdf import render_pdf
-from .runners import run_model
+from .runners import run_model, run_plain
 from .rag.index import RagIndex, embedding_key
 from .services import BubbleAnalysis, OfficeMCP, fetch_ris, merge_search_results
 from .store import Store
@@ -457,8 +457,9 @@ async def ris(law: str, paragraph: str, as_of: str) -> dict[str, Any]:
 
 
 async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, provider: str, runner=None,
-                   lang: str | None = None, focus: int | None = None) -> dict[str, Any]:
+                   lang: str | None = None, focus: int | None = None, checker=None) -> dict[str, Any]:
     """One user turn: fill schema -> model with tools -> verify -> (search again once) -> ask or draft."""
+    checker = checker or (run_plain if runner is None else None)  # tests with a fake agent skip the real check
     runner = runner or run_model
     state = load_state(DATA, sid, domain_id)
     cfg = load_domain(state["domain"])
@@ -505,6 +506,18 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
                           "Look in the uploaded files now (Grep/Read in uploads/, or search_chunks); only ask the user if nothing is found.")
             continue
         break
+    # Support check: a separate call without tools judges whether each cited source really backs its claim
+    if checker and response.get("blocks") and not selected:
+        claims = support.items(state, response)
+        if claims:
+            try:
+                raw = await checker(provider, *support.prompt(claims, lang or detect_lang(message)))
+                summary = support.apply(cfg, state, response, mode, support.parse(raw, claims), lang or detect_lang(message))
+                steps.append({"type": "support_check", **summary})
+            except Exception as exc:  # never silent: the results stay, and the user is told the check did not run
+                response["support_check"] = {"error": str(exc)[:200]}
+                response.setdefault("warnings", []).append(f"Support check did not run: {exc}")
+                steps.append({"type": "support_check", "error": str(exc)[:200]})
     # Learning: facts the user stated that the domain marks as profile facts (profile_key) are
     # remembered in data/profile.json and pre-filled in every later conversation.
     learned = []

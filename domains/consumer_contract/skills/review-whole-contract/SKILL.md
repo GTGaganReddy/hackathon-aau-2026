@@ -1,3 +1,8 @@
+---
+name: review-whole-contract
+description: Use when the user uploaded a contract and wants it reviewed without naming one clause: how to read all of it, collect facts, find every problematic clause and keep only findings backed by fetched law.
+---
+
 # How to review a whole uploaded contract
 
 Use this when the user uploaded a contract and did not point to one clause.

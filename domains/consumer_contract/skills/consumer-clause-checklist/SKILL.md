@@ -1,3 +1,8 @@
+---
+name: consumer-clause-checklist
+description: Use while scanning a consumer contract: the clause types to look for (price changes, notice form, arbitration, unclear terms, one-sided terms, tenancy) and which law to fetch for each.
+---
+
 # Checklist of clause types in consumer contracts
 
 Topics to look for, with where to look in the law. These are search hints, not legal conclusions. Always fetch the paragraph and quote it before you rely on it; never cite from memory.

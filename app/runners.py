@@ -104,3 +104,40 @@ async def run_model(provider: str, store: Store, sid: str, system: str, prompt: 
         from .agent import run_agent
         return await run_agent(store, sid, system, prompt, run_id)
     raise ValueError(f"Unknown provider {provider}")
+
+
+async def run_plain(provider: str, system: str, prompt: str, timeout: int = 240) -> str:
+    """One model call with NO tools, no MCP and no workspace: for checks that must judge only what they are given
+    (e.g. "does this law quote support this claim?"). Uses the same login as the agent."""
+    with tempfile.TemporaryDirectory(prefix="clause-check-") as temp:
+        if provider == "claude_account":
+            exe = find_claude()
+            if not exe:
+                raise RuntimeError("Claude Code not found")
+            args = [exe, "-p", "--output-format", "json", "--tools", "", "--strict-mcp-config",
+                    "--setting-sources", "project", "--system-prompt", system, "--effort", "low"]
+            if os.getenv("CLAUDE_MODEL", "").strip():
+                args += ["--model", os.environ["CLAUDE_MODEL"].strip()]
+            _, out, err = await proc.run(args, prompt.encode("utf-8"), timeout, env=claude_env(), cwd=temp)
+            try:
+                result = json.loads(out.decode("utf-8", errors="replace"))
+            except json.JSONDecodeError:
+                raise RuntimeError("check failed: " + (err or out).decode("utf-8", errors="replace")[-400:])
+            if result.get("is_error"):
+                raise RuntimeError(f"check failed: {str(result.get('result'))[:300]}")
+            return str(result.get("result") or "")
+        if provider == "codex_account":
+            from .providers import find_codex
+            exe = find_codex()
+            if not exe:
+                raise RuntimeError("Codex not found")
+            answer = Path(temp) / "answer.txt"
+            env = os.environ.copy()
+            env.pop("OPENAI_API_KEY", None)
+            args = [exe, "exec", "--skip-git-repo-check", "--sandbox", "read-only", "--ephemeral",
+                    "--output-last-message", str(answer), "--cd", temp, "-"]
+            code, _, err = await proc.run(args, (system + "\n\nINPUT (JSON):\n" + prompt).encode("utf-8"), timeout, env=env)
+            if code or not answer.exists():
+                raise RuntimeError("check failed: " + err.decode(errors="replace")[-400:])
+            return answer.read_text(encoding="utf-8").strip()
+        raise RuntimeError(f"the support check is not available for {provider}")

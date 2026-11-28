@@ -136,6 +136,7 @@ function editor(f) {
   close.onclick = () => { state.open = null; renderDoc(); };
   head.append(h('strong', '', `${f.n} · ${flagName(f)}`), close); box.appendChild(head);
   box.append(h('div', 'ed-label', 'AI flag'), h('div', '', f.issue || ''));
+  if (f.support === 'partial') box.append(h('div', 'ed-warn', `⚠ AI self-check: the cited law only partly supports this flag. ${f.support_note || ''}`));
   const laws = (f.cite || []).map(id => cites().find(x => x.id === id)).filter(Boolean);
   if (laws.length) { box.appendChild(h('div', 'ed-label', 'Legal basis (verified against RIS)')); laws.forEach(x => box.appendChild(lawLine(x))); }
   if (f.revision) {

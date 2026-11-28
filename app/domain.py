@@ -223,7 +223,8 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "using the price: [\"price\"]; the parties block: [\"parties\", \"counterparty\"]). The app shows them as "
         "provenance tags.\n"
         "14. WORKSPACE: your working directory is a read-only workspace (read README.md first). uploads/ holds every "
-        "uploaded page as text, skills/ holds playbooks for this domain (read the ones that apply BEFORE analysing), "
+        "uploaded page as text, skills/ holds playbooks (read the ones whose description fits BEFORE analysing), "
+        "knowledge/ holds domain notes and a law library to find the right paragraph quickly (cite law only via fetch_ris), "
         "domain.json and state.json hold the schema and what is known. Explore with Grep, Glob and Read in as many steps "
         "as you need; you cannot write or run commands. Cite an uploaded page as {type: file, file_id, page, exact quote}; "
         "the file_id and page are in the folder and file names.\n"
@@ -843,7 +844,8 @@ def render_blocks(cfg: dict[str, Any], tpl: dict[str, Any], draft: dict[str, Any
             # (the facts the model named, plus any known user-given value that visibly appears in the line)
             text = " ".join(str(i.get("text", i) if isinstance(i, dict) else i) for i in b.get("items", [])) or str(b.get("text", ""))
             names = list(b.get("facts", [])) + infer_facts(cfg, text, draft_params)
-            tags = {"cites": numbers, "facts": fact_entries(cfg, names, draft_params)}
+            tags = {"cites": numbers, "facts": fact_entries(cfg, names, draft_params),
+                    **({"support": b["support"], "support_note": b.get("support_note", "")} if b.get("support") else {})}
             if b.get("type") == "bullets":
                 items = [str(i.get("text", i) if isinstance(i, dict) else i) for i in b.get("items", [])]
                 if items and marks:
