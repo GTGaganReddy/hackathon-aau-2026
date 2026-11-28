@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .providers import claude_env, claude_status, find_claude
-from . import evidence, workspace
+from . import evidence, proc, workspace
 from .store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -81,16 +81,10 @@ async def run_claude_account(store: Store, sid: str, system: str, prompt: str, r
         effort = os.getenv("CLAUDE_EFFORT", "low").strip()
         if effort in {"low", "medium", "high", "xhigh", "max"}:
             args += ["--effort", effort]
-        proc = await asyncio.create_subprocess_exec(
-            *args, cwd=str(cwd), env=claude_env(),
-            stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")),
-                                              timeout=int(os.getenv("CLAUDE_TIMEOUT", "600")))
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            _, out, err = await proc.run(args, prompt.encode("utf-8"), int(os.getenv("CLAUDE_TIMEOUT", "600")),
+                                         env=claude_env(), cwd=cwd)
+        except TimeoutError:
             raise RuntimeError("Claude Code took longer than the time limit")
     result = _read_stream(out.decode("utf-8", errors="replace"), store, sid, run_id)
     if result is None:

@@ -53,6 +53,10 @@ Open **http://127.0.0.1:8765/** – the header should say *Agent ready*. `--relo
 4. Then: `Korrektur: Der Vertrag wurde am 2026-02-01 abgeschlossen.` – only the affected parts change.
 5. Add `?details=1` to the URL to see what the agent collected and checked behind the scenes.
 
+**Review a whole contract:** upload it and write "review this". The contract opens on the right with every problem highlighted; hover a highlight for the reason, click it to discuss or fix just that clause in the chat (shown as a redline).
+
+**Lawyer review (demo):** after a review, press *⚖ Ask a lawyer* (notary yes/no, then a message). Open **http://127.0.0.1:8765/lawyer** in a second tab: cases on the left, chat with the AI about the case in the middle, the contract on the right. Click a flag to approve/reject it or edit its wording, then *Approve & sign*. The customer then downloads a verified PDF with the lawyer's review and the contract as approved. No logins: the lawyer page works only on the same computer.
+
 **6. Check nothing is broken:** `PY -m unittest discover -s tests` (all tests must pass).
 
 **Troubleshooting**

@@ -8,7 +8,7 @@ import os
 import tempfile
 from pathlib import Path
 
-from . import workspace
+from . import proc, workspace
 from .providers import codex_status, find_codex, get_key
 from .runners import TOOL_SERVER, tool_server
 from .store import Store
@@ -31,12 +31,8 @@ async def run_codex_agent(store: Store, sid: str, system: str, prompt: str, run_
         if api_key:
             env["CODEX_HOME"] = str(folder / "codex-home")
             (folder / "codex-home").mkdir()
-            login = await asyncio.create_subprocess_exec(
-                codex, "login", "--with-api-key", stdin=asyncio.subprocess.PIPE,
-                stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE, env=env,
-            )
-            _, err = await asyncio.wait_for(login.communicate(api_key.encode()), timeout=15)
-            if login.returncode:
+            code, _, err = await proc.run([codex, "login", "--with-api-key"], api_key.encode(), 15, env=env)
+            if code:
                 raise RuntimeError("Codex rejected the OpenAI API key: " + err.decode(errors="replace")[:300])
         else:
             env.pop("OPENAI_API_KEY", None)
@@ -57,16 +53,10 @@ async def run_codex_agent(store: Store, sid: str, system: str, prompt: str, run_
         for setting in config:
             args += ["--config", setting]
         args += ["-"]
-        proc = await asyncio.create_subprocess_exec(
-            *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.PIPE, env=env,
-        )
         try:
-            _, err = await asyncio.wait_for(proc.communicate(full_prompt.encode("utf-8")), timeout=300)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
-            raise RuntimeError("Codex took longer than five minutes")
-        if proc.returncode or not answer.exists():
+            code, _, err = await proc.run(args, full_prompt.encode("utf-8"), int(os.getenv("CODEX_TIMEOUT", "600")), env=env)
+        except TimeoutError:
+            raise RuntimeError("Codex took longer than the time limit")
+        if code or not answer.exists():
             raise RuntimeError("Codex run failed: " + err.decode(errors="replace")[-1200:])
         return answer.read_text(encoding="utf-8").strip()

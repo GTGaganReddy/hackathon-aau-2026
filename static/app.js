@@ -46,6 +46,7 @@ function applyLang() {
   document.documentElement.lang = state.lang;
   $('lang-toggle').textContent = state.lang === 'de' ? 'EN' : 'DE';
   updateMode(); refreshHealth(); applySourcesMode();
+  if (typeof renderLawyerButton === 'function' && $('ask-lawyer')) renderLawyerButton();
 }
 async function api(path, options = {}) {
   const r = await fetch(path, options);
@@ -306,6 +307,7 @@ async function newSession() {
 async function loadSession(sid) {
   const data = await api(`/api/sessions/${sid}`);
   state.sid = sid; state.files = data.files; state.messages = data.messages; state.preferences = data.preferences;
+  clearFocus(); state.lawyer = null; state.lastDraft = null; refreshLawyer();
   // restore the conversation's mode and domain (a create-mode draft must not reopen in review mode)
   state.mode = data.mode || (data.draft_url ? 'create' : 'review'); updateMode();
   if (data.domain && [...$('domain-select').options].some(o => o.value === data.domain)) $('domain-select').value = data.domain;
@@ -321,6 +323,8 @@ async function loadSession(sid) {
 }
 function showEmpty() {
   $('draft-view').classList.add('hidden'); $('open-sources').classList.add('hidden');
+  $('findings-view').classList.add('hidden'); $('open-findings').classList.add('hidden'); state.lastDraft = null;
+  renderLawyerButton();
   $('document-title').textContent = 'Your document';
   $('empty-document').classList.remove('hidden');
   $('pdf-frame').classList.add('hidden');
@@ -331,6 +335,7 @@ function showEmpty() {
 function showFile(file) {
   $('document-title').textContent = file.filename;
   $('draft-view').classList.add('hidden'); $('open-sources').classList.add('hidden');
+  $('findings-view').classList.add('hidden'); $('open-findings').classList.add('hidden');
   $('empty-document').classList.add('hidden');
   $('download').classList.add('hidden');
   $('office-viewer').classList.add('hidden');
@@ -471,11 +476,124 @@ function applySourcesMode() {
   btn.title = state.lang === 'de' ? 'Belege im Dokument ein- oder ausblenden' : 'Show or hide the sources in the document';
 }
 function hideStage() {
-  for (const id of ['empty-document', 'text-preview', 'pdf-frame', 'draft-view', 'open-sources']) $(id).classList.add('hidden');
+  for (const id of ['empty-document', 'text-preview', 'pdf-frame', 'draft-view', 'open-sources', 'findings-view', 'open-findings']) $(id).classList.add('hidden');
 }
-function showDraft(url, title, draft) {
+// ---- flagged clauses: the original contract with each verified finding highlighted and numbered
+function findingsLabel(n) { return tr(`◉ ${n} markierte Klausel${n === 1 ? '' : 'n'}`, `◉ ${n} flagged clause${n === 1 ? '' : 's'}`); }
+function focusFlag(n) {
+  const m = $(`flag-${n}`); if (!m) return;
+  m.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  m.classList.add('pulse'); setTimeout(() => m.classList.remove('pulse'), 1400);
+}
+function findingName(f) { return `${f.clause ? tr('Klausel', 'Clause') + ' ' + f.clause + ' · ' : ''}${f.title || ''}`; }
+function findingTip(f, citations) {
+  const laws = (f.cite || []).map(id => citations.find(c => c.id === id)).filter(Boolean);
+  return [['tip-title', `${f.n} · ${findingName(f)}`], ['tip-attr', f.issue],
+    ...laws.map(c => ['tip-quote', `${c.label}${c.quote ? ': „' + c.quote + '“' : ''}`]),
+    ['tip-attr', f.revision ? tr('Geändert: ', 'Changed: ') + (f.revision.note || '') : ''],
+    ['tip-hint', tr('Klicken: diese Klausel im Chat besprechen oder ändern', 'Click to discuss or fix this clause in the chat')]];
+}
+// ---- selecting a flagged clause: the next message is about that clause only
+function selectFinding(f) {
+  state.focus = f;
+  document.querySelectorAll('mark.flag.selected, .finding-item.selected').forEach(el => el.classList.remove('selected'));
+  $(`flag-${f.n}`)?.classList.add('selected'); $(`finding-${f.n}`)?.classList.add('selected');
+  renderFocusChip();
+  $('message-input').focus();
+}
+function clearFocus() {
+  state.focus = null;
+  document.querySelectorAll('mark.flag.selected, .finding-item.selected').forEach(el => el.classList.remove('selected'));
+  renderFocusChip();
+}
+function renderFocusChip() {
+  const chip = $('focus-chip'); chip.replaceChildren();
+  const f = state.focus;
+  chip.classList.toggle('hidden', !f);
+  $('message-input').placeholder = f ? tr(`Frage zu Klausel ${f.clause || f.n} – oder „Bitte ändern“`, `Ask about clause ${f.clause || f.n}, or ask me to fix it`)
+    : (state.lang === 'de' ? 'Fragen Sie zu einem Vertrag oder beschreiben Sie Ihr Anliegen …' : 'Ask about a contract, or describe what you need...');
+  if (!f) return;
+  const text = h('span', 'chip-text'); text.append(h('b', '', `${f.n} · ${findingName(f)}`), ` – „${(f.quote || '').slice(0, 90)}${(f.quote || '').length > 90 ? '…' : ''}“`);
+  const fix = h('button', '', tr('Faire Fassung vorschlagen', 'Suggest a fair version')); fix.type = 'button';
+  fix.onclick = () => { $('message-input').value = tr('Bitte formuliere diese Klausel so um, dass sie für mich fair und rechtlich zulässig ist.', 'Please rewrite this clause so it is fair to me and lawful.'); send(); };
+  const close = h('button', 'chip-close', '×'); close.type = 'button'; close.title = tr('Auswahl aufheben', 'Clear selection'); close.onclick = clearFocus;
+  chip.append(text, fix, close);
+}
+async function showFindings(draft = state.lastDraft?.draft) {
+  const findings = draft?.findings || [];
+  if (!findings.length) return;
+  hideTip(); hideStage();
+  const citations = draft.citations || [];
+  const root = $('findings-view'); root.replaceChildren(); root.classList.remove('hidden');
+  const btn = $('open-findings'); btn.textContent = tr('☰ Bericht anzeigen', '☰ Show report'); btn.classList.remove('hidden'); state.findingsOpen = true;
+  const fileName = state.files.find(x => x.id === findings[0].file_id)?.filename;
+  if (fileName) $('document-title').textContent = fileName;
+  const paper = h('article', 'paper');
+  const head = h('div', 'findings-head');
+  head.append(h('strong', '', findingsLabel(findings.length).replace('◉ ', '')),
+    h('small', '', tr('Jede Markierung steht wörtlich so im Vertrag und ist mit einer geprüften Gesetzesstelle belegt. Zeigen Sie auf eine Markierung, um das Problem zu sehen; klicken Sie darauf, um nur diese Klausel im Chat zu besprechen oder ändern zu lassen.',
+      'Each highlight is the exact wording in your contract and is backed by a verified legal source. Hover a highlight to see the problem; click it to discuss or fix just that clause in the chat.')));
+  const list = h('ol', 'findings-list');
+  for (const f of findings) {
+    const li = h('li', 'finding-item'); li.tabIndex = 0; li.id = `finding-${f.n}`;
+    const title = h('span', 'finding-title', findingName(f));
+    if (f.revision) title.appendChild(h('span', 'fix-state', tr('✓ geändert', '✓ changed')));
+    li.append(h('span', 'flag-n', String(f.n)), title);
+    const issue = h('span', 'finding-issue', f.issue || '');
+    for (const id of f.cite || []) { const tag = citationTag(citations.find(c => c.id === id)); if (tag) { issue.append(' '); issue.appendChild(tag); } }
+    li.appendChild(issue);
+    li.onclick = e => { if (!e.target.closest('.src-tag')) { focusFlag(f.n); selectFinding(f); } };
+    li.onkeydown = e => { if (e.key === 'Enter') { focusFlag(f.n); selectFinding(f); } };
+    list.appendChild(li);
+  }
+  paper.append(head, list);
+  root.appendChild(paper);
+  for (const fileId of [...new Set(findings.map(f => f.file_id))]) {
+    let data;
+    try { data = await api(`/api/sessions/${state.sid}/files/${fileId}/text`); } catch (error) { paper.appendChild(h('p', 'settings-error', error.message)); continue; }
+    paper.appendChild(h('h2', 'contract-file', data.filename || tr('Vertrag', 'Contract')));
+    for (const p of data.pages || []) {
+      paper.appendChild(h('div', 'contract-page-no', `${tr('Seite', 'Page')} ${p.page}`));
+      const body = h('div', 'contract-text');
+      const chars = Array.from(p.text || '');  // offsets are in characters (code points), as on the server
+      let pos = 0;
+      for (const f of findings.filter(x => x.file_id === fileId && x.page === p.page).sort((a, b) => a.start - b.start)) {
+        if (f.start < pos) continue;
+        body.append(chars.slice(pos, f.start).join(''));
+        const mark = h('mark', f.revision ? 'flag revised' : 'flag'); mark.id = `flag-${f.n}`; mark.tabIndex = 0;
+        const original = chars.slice(f.start, f.end).join('');
+        if (f.revision) mark.append(h('span', 'flag-n', String(f.n)), h('del', '', original), h('ins', '', f.revision.text));
+        else mark.append(h('span', 'flag-n', String(f.n)), original);
+        mark.onmouseenter = mark.onfocus = () => showTip(mark, findingTip(f, citations));
+        mark.onmouseleave = mark.onblur = hideTip;
+        mark.onclick = () => { hideTip(); selectFinding(f); };
+        mark.onkeydown = e => { if (e.key === 'Enter') selectFinding(f); };
+        if (state.focus?.n === f.n) mark.classList.add('selected');
+        body.appendChild(mark); pos = f.end;
+      }
+      body.append(chars.slice(pos).join(''));
+      paper.appendChild(body);
+    }
+  }
+  root.onscroll = hideTip;
+  if (state.focus) { $(`finding-${state.focus.n}`)?.classList.add('selected'); focusFlag(state.focus.n); } else root.scrollTop = 0;
+  $('page-hint').textContent = tr('Ihr Vertrag mit markierten Klauseln', 'Your contract with the flagged clauses');
+}
+function showDraft(url, title, draft, opts = {}) {
   $('document-title').textContent = title || (state.lang === 'de' ? 'Entwurf' : 'Draft');
   hideStage();
+  state.lastDraft = { url, title, draft }; state.findingsOpen = false;
+  renderLawyerButton();
+  const nFindings = (draft?.findings || []).length;
+  $('open-findings').textContent = findingsLabel(nFindings);
+  $('open-findings').classList.toggle('hidden', !nFindings);
+  if (state.focus && !(draft?.findings || []).some(f => f.n === state.focus.n)) clearFocus();
+  // a review with flagged clauses opens on the contract itself; the report is one click away
+  if (nFindings && !opts.report) {
+    $('download').href = url; $('download').classList.remove('hidden');
+    showFindings(draft);
+    return;
+  }
   if (draft && (draft.blocks || []).length) {
     renderDraftView(draft); $('draft-view').classList.remove('hidden'); $('open-sources').classList.remove('hidden');
   } else {
@@ -506,7 +624,9 @@ async function send() {
   const text = $('message-input').value.trim();
   if (!text || !state.sid) return;
   $('message-input').value = '';
-  appendMessage('user', text);
+  const focus = state.focus;
+  const userBubble = appendMessage('user', text);
+  if (focus) userBubble.prepend(h('div', 'focus-label', `↳ ${focus.n} · ${findingName(focus)}`));
   const item = state.sessions.find(x => x.id === state.sid);
   if (item && !item.renamed && item.title === 'New conversation') item.title = text.slice(0, 34);  // a user's name is never overwritten
   touchSession(state.sid);  // last activity: saves and re-sorts the list
@@ -518,7 +638,7 @@ async function send() {
   try {
     const result = await api(`/api/sessions/${state.sid}/chat`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ message: text, mode: state.mode, domain: $('domain-select').value || null, lang: state.lang }),
+      body: JSON.stringify({ message: text, mode: state.mode, domain: $('domain-select').value || null, lang: state.lang, focus: focus ? focus.n : null }),
     });
     stopThinking();  // the answer takes the thinking bubble's place
     // a draft lives on the right: keep the chat short, sources are in the document
@@ -527,12 +647,14 @@ async function send() {
     if (hasDraft) {
       const msgs = $('messages').querySelectorAll('.message.assistant');
       const link = h('button', 'cite cite-button', state.lang === 'de' ? '→ Dokument anzeigen' : '→ Show document');
-      link.onclick = () => showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations });
+      link.onclick = () => showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations, findings: result.findings });
       msgs[msgs.length - 1].appendChild(link);
+      const n = (result.findings || []).length;
+      if (n) link.textContent = tr(`→ ${n} markierte Klausel${n === 1 ? '' : 'n'} im Vertrag anzeigen`, `→ Show ${n} flagged clause${n === 1 ? '' : 's'} in your contract`);
     }
     appendFacts(result);
     if (state.sid === sid) renderChecklist(result, bubble);
-    if (result.pdf_url) showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations });
+    if (result.pdf_url) showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations, findings: result.findings });
     if (result.office_result) {
       appendMessage('system', 'Editable Word version available through the Office MCP.');
       if (result.office_result.viewer_url) {
@@ -790,6 +912,118 @@ $('open-sources').onclick = () => {
   state.showSources = !state.showSources;
   try { localStorage.setItem('clause-studio-show-sources', state.showSources ? '1' : '0'); } catch {}
   applySourcesMode();
+};
+// ---- "Do you want a real lawyer to look at it?": request, status in the header, verified PDF when approved
+function closeLawyerModal() { $('lawyer-modal').classList.add('hidden'); }
+function lawyerModal(title, body, actions) {
+  $('lawyer-modal-title').textContent = title;
+  $('lawyer-modal-body').replaceChildren(...body);
+  $('lawyer-modal-actions').replaceChildren(...actions.map(([label, cls, fn]) => {
+    const b = h('button', cls, label); b.type = 'button'; b.onclick = fn; return b;
+  }));
+  $('lawyer-modal').classList.remove('hidden');
+}
+function lawyerWhen(iso) { try { return new Date(iso).toLocaleString(state.lang === 'de' ? 'de-AT' : 'en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { return iso || ''; } }
+function renderLawyerButton() {
+  const btn = $('ask-lawyer'), c = state.lawyer;
+  btn.classList.toggle('hidden', !state.lastDraft);
+  btn.classList.remove('waiting', 'verified', 'changes');
+  if (c?.status === 'waiting' || c?.status === 'in_review') {
+    btn.classList.add('waiting');
+    btn.textContent = c.status === 'waiting' ? tr('⏳ Wartet auf Anwalt', '⏳ Waiting for a lawyer') : tr('⚖ Anwalt prüft', '⚖ Lawyer is reviewing');
+  } else if (c?.status === 'approved') {
+    btn.classList.add('verified'); btn.textContent = tr(`✓ Geprüft von ${c.lawyer_name}`, `✓ Verified by ${c.lawyer_name}`);
+  } else if (c?.status === 'changes_requested') {
+    btn.classList.add('changes'); btn.textContent = tr('⚖ Anwalt bittet um Änderungen', '⚖ Lawyer asked for changes');
+  } else btn.textContent = tr('⚖ Anwalt fragen', '⚖ Ask a lawyer');
+}
+function askLawyer() {
+  const note = h('textarea'); note.id = 'lawyer-note'; note.maxLength = 2000;
+  note.placeholder = tr('z. B. Ich möchte vor allem wissen, ob ich jederzeit kündigen kann.', 'e.g. I mainly want to know whether I can cancel at any time.');
+  const label = h('label', '', tr('Ihre Nachricht an den Anwalt (optional)', 'Your message to the lawyer (optional)')); label.htmlFor = 'lawyer-note';
+  // step 1: notary yes/no; step 2: the message box appears
+  let notary = null;
+  const message = h('div', 'lawyer-message hidden'); message.append(label, note);
+  const choice = h('div', 'notary-choice');
+  const question = h('p', 'notary-q', tr('Brauchen Sie zusätzlich einen Notar?', 'Do you also need a notary?'));
+  const hint = h('small', 'notary-hint', tr('Zum Beispiel, wenn der Vertrag beglaubigt oder als Notariatsakt errichtet werden muss.',
+    'For example, if the contract has to be certified or signed in front of a notary.'));
+  const yesNo = h('div', 'seg-choice');
+  for (const [val, label] of [[true, tr('Ja', 'Yes')], [false, tr('Nein', 'No')]]) {
+    const b = h('button', '', label); b.type = 'button'; b.setAttribute('aria-pressed', 'false');
+    b.onclick = () => {
+      notary = val;
+      yesNo.querySelectorAll('button').forEach(x => { x.classList.toggle('on', x === b); x.setAttribute('aria-pressed', String(x === b)); });
+      message.classList.remove('hidden');
+      const sendBtn = $('lawyer-modal-actions').querySelector('.primary'); if (sendBtn) sendBtn.disabled = false;
+      setTimeout(() => note.focus(), 30);
+    };
+    yesNo.appendChild(b);
+  }
+  choice.append(question, yesNo, hint);
+  const send = async (btn) => {
+    if (notary === null) return;
+    btn.disabled = true;
+    try {
+      state.lawyer = await api(`/api/sessions/${state.sid}/lawyer`, { method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ note: note.value, lang: state.lang, notary }) });
+      closeLawyerModal(); renderLawyerButton(); watchLawyer();
+      appendMessage('system', tr('An einen Anwalt geschickt. Sie sehen den Stand oben rechts; das geprüfte Dokument erscheint dort, sobald es freigegeben ist.',
+        'Sent to a lawyer. You can follow the status at the top right; the verified document appears there once it is approved.'));
+    } catch (error) { btn.disabled = false; $('lawyer-modal-body').appendChild(h('p', 'settings-error', error.message)); }
+  };
+  lawyerModal(tr('Soll sich ein echter Anwalt das ansehen?', 'Do you want a real lawyer to look at it?'), [
+    h('p', '', tr('Ein Anwalt prüft die Bewertung, die markierten Klauseln und Ihre Änderungen. Wenn alles stimmt, erhalten Sie ein geprüftes Dokument mit Name und Datum.',
+      'A lawyer checks the review, the flagged clauses and any changes you made. If it holds up, you get a verified document with their name and the date.')),
+    choice, message,
+  ], [[tr('Nicht jetzt', 'Not now'), '', closeLawyerModal], [tr('An einen Anwalt senden', 'Send to a lawyer'), 'primary', e => send(e.currentTarget)]]);
+  $('lawyer-modal-actions').querySelector('.primary').disabled = true;  // enabled once the notary question is answered
+  setTimeout(() => yesNo.querySelector('button').focus(), 30);
+}
+function lawyerInfo() {
+  const c = state.lawyer;
+  if (!c || !['waiting', 'in_review', 'approved', 'changes_requested'].includes(c.status)) return askLawyer();
+  if (c.status === 'approved') { window.open(`/api/sessions/${state.sid}/verified.pdf`, '_blank', 'noopener'); return; }
+  const body = [];
+  if (c.status === 'changes_requested') {
+    body.push(h('p', '', tr(`${c.lawyer_name} hat am ${lawyerWhen(c.decided_at)} geantwortet:`, `${c.lawyer_name} replied on ${lawyerWhen(c.decided_at)}:`)));
+    body.push(h('div', 'lawyer-quote', c.lawyer_note || '–'));
+    body.push(h('p', '', tr('Sie können die Klauseln im Chat anpassen und den Anwalt danach erneut fragen.', 'You can adjust the clauses in the chat and then ask the lawyer again.')));
+    lawyerModal(tr('Der Anwalt bittet um Änderungen', 'The lawyer asked for changes'), body,
+      [[tr('Schließen', 'Close'), '', closeLawyerModal], [tr('Erneut an Anwalt senden', 'Send to the lawyer again'), 'primary', () => askLawyer()]]);
+    return;
+  }
+  body.push(h('p', '', c.status === 'waiting'
+    ? tr(`Gesendet am ${lawyerWhen(c.created_at)}. Ein Anwalt hat den Fall noch nicht geöffnet.`, `Sent on ${lawyerWhen(c.created_at)}. No lawyer has opened it yet.`)
+    : tr('Ein Anwalt sieht sich Ihr Dokument gerade an.', 'A lawyer is looking at your document right now.')));
+  body.push(h('p', '', c.notary ? tr('Sie haben zusätzlich einen Notar angefragt.', 'You also asked for a notary.')
+    : tr('Ohne Notar.', 'No notary requested.')));
+  if (c.customer_note) body.push(h('div', 'lawyer-quote', c.customer_note));
+  lawyerModal(tr('Ihre Anfrage beim Anwalt', 'Your request to the lawyer'), body, [[tr('Schließen', 'Close'), 'primary', closeLawyerModal]]);
+}
+async function refreshLawyer() {
+  const sid = state.sid;
+  try { const c = await api(`/api/sessions/${sid}/lawyer`); if (state.sid !== sid) return;
+    const before = state.lawyer;
+    state.lawyer = c;
+    if (before && c && before.id === c.id && before.status !== c.status && ['approved', 'changes_requested'].includes(c.status)) {
+      appendMessage('system', c.status === 'approved'
+        ? tr(`✓ ${c.lawyer_name} hat Ihr Dokument geprüft und freigegeben. Oben rechts können Sie das geprüfte Dokument herunterladen.`, `✓ ${c.lawyer_name} reviewed and approved your document. Download the verified document at the top right.`)
+        : tr(`${c.lawyer_name} bittet um Änderungen. Klicken Sie oben rechts, um die Nachricht zu lesen.`, `${c.lawyer_name} asked for changes. Click the button at the top right to read their message.`));
+    }
+  } catch { state.lawyer = null; }
+  renderLawyerButton(); watchLawyer();
+}
+function watchLawyer() {  // poll only while a lawyer has the case
+  clearTimeout(state.lawyerTimer);
+  if (['waiting', 'in_review'].includes(state.lawyer?.status)) state.lawyerTimer = setTimeout(refreshLawyer, 10000);
+}
+$('ask-lawyer').onclick = lawyerInfo;
+$('lawyer-modal').onclick = e => { if (e.target === $('lawyer-modal')) closeLawyerModal(); };
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('lawyer-modal').classList.contains('hidden')) closeLawyerModal(); });
+$('open-findings').onclick = () => {  // toggles between the report and the highlighted contract
+  const d = state.lastDraft; if (!d) return;
+  if (state.findingsOpen) showDraft(d.url, d.title, d.draft, { report: true }); else showFindings(d.draft);
 };
 $('open-skills').onclick = () => openDrawer('skills');
 $('open-settings').onclick = () => openDrawer('settings');

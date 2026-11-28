@@ -61,6 +61,26 @@ def param(cfg: dict[str, Any], name: str) -> dict[str, Any] | None:
     return next((p for p in cfg["parameters"] if p["name"] == name), None)
 
 
+def normalize_option(spec: dict[str, Any], value: str) -> str | None:
+    """For parameters with fixed options (e.g. private person / business): map free text to one option value.
+    The option whose match word appears first wins ("Privatperson gegenüber Unternehmer" -> private person).
+    Returns None if nothing matches. Parameters without options keep their value."""
+    options = spec.get("options")
+    if not options:
+        return value
+    text = value.casefold()
+    best: tuple[int, str] | None = None
+    for opt in options:
+        if text == opt["value"].casefold():
+            return opt["value"]
+        for word in opt.get("match", []):
+            w = re.escape(word.casefold())
+            m = re.search(rf"\b{w}\b" if len(word) <= 4 else rf"\b{w}", text)
+            if m and (best is None or m.start() < best[0]):
+                best = (m.start(), opt["value"])
+    return best[1] if best else None
+
+
 # ---------------------------------------------------------------- state
 
 def _state_path(root: Path, sid: str) -> Path:
@@ -103,7 +123,10 @@ def prefill_from_profile(cfg: dict[str, Any], state: dict[str, Any], preferences
     for p in cfg["parameters"]:
         key = p.get("profile_key")
         if key and "profile" in p.get("sources", []) and key in prefs and not state["params"].get(p["name"]):
-            state["params"][p["name"]] = {"value": prefs[key], "source": {"type": "profile", "key": key}}
+            value = normalize_option(p, prefs[key])  # old free-text profile entries are mapped to a clean option
+            if not value:
+                continue
+            state["params"][p["name"]] = {"value": value, "source": {"type": "profile", "key": key}}
             filled.append(p["name"])
     return filled
 
@@ -164,7 +187,7 @@ def ris_date(cfg: dict[str, Any], state: dict[str, Any]) -> str:
 def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message: str,
                  history: list[dict[str, Any]], files: list[dict[str, Any]],
                  preferences: list[dict[str, str]], retry_note: str = "", lang: str | None = None,
-                 doc_text: str = "") -> tuple[str, str]:
+                 doc_text: str = "", selected: dict[str, Any] | None = None) -> tuple[str, str]:
     lang = lang or detect_lang(message + " " + " ".join(m["text"] for m in history[-4:] if m["role"] == "user"))
     tpl = template(cfg, mode)
     rules = candidate_rules(cfg, [message, str(state["params"].get("clause_text", {}).get("value", "")), doc_text])
@@ -173,7 +196,9 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "You fill a parameter schema, then write a report from retrieved sources only.\n"
         "Rules:\n"
         "1. Fill parameters only from: the user's messages (source type 'input' or 'user'), the profile ('profile'), "
-        "or an uploaded/RAG file page you opened ('file' with file_id and page). Never guess a value.\n"
+        "or an uploaded/RAG file page you opened ('file' with file_id and page). Never guess a value. "
+        "If a parameter lists options, its value is exactly one of them. A value from the profile describes the user "
+        "in general (e.g. that they are a private person), never the other party of an earlier contract.\n"
         "2. If a required parameter is missing and files exist, look in the uploaded files first (workspace: Grep/Read "
         "on uploads/, or search_chunks and open_file_page). "
         "If it is still missing, call ask_user with ONE question and return that question; do not write sections.\n"
@@ -208,6 +233,19 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "16. If your analysis shows a fact that matters but is not in the parameter schema (e.g. the notice period), you may "
         "add it under proposed_parameters with a short 'why' and its source (file page you read, or the user's words). "
         "It is shown to the user as agent-proposed; it never replaces a schema parameter.\n"
+        "17. FINDINGS: when you review an uploaded document, also return 'findings': ONE entry per flagged clause "
+        "(not per topic), with its clause number, file_id, page, the clause wording copied EXACTLY from the page "
+        "(the sentence(s) that are the problem, at least a few words), a short plain-language issue and the cite id(s) "
+        "of the law that it conflicts with. The app highlights each finding in the contract and shows how many there "
+        "are; findings without exact wording or without a verified law citation are dropped. Do not state a number "
+        "of clauses in 'reply' or in the sections; the app shows the verified count.\n"
+        "18. SELECTED CLAUSE: if the input has 'selected_finding', the user clicked that flagged clause in the contract. "
+        "Answer ONLY about it. Do not return sections or findings. If they ask to fix, rewrite, soften or change it, "
+        "return 'revisions': [{\"n\": <its n>, \"text\": \"new wording that replaces EXACTLY the highlighted words "
+        "(selected_finding.quote) and nothing around them, so the sentence still reads correctly in the contract, in the "
+        "contract's language\", \"note\": \"one sentence: what changed and why\", \"cite\": [law cite ids]}]. "
+        "Change only that wording; keep the rest of the clause as it is. 'reply' says in one or two sentences "
+        "what you changed. If they only ask a question about it, answer in 'reply' and return no revisions.\n"
         "12. current_draft is the document the user sees on the right and can download as PDF. When they ask to change, "
         "improve, shorten, translate or rephrase it, return the revised sections (same section ids). To keep a sourced "
         "statement you may reuse its existing cite id from current_draft.citations; new legal statements need new fetched sources.\n"
@@ -219,7 +257,9 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         '"citations": [{"id": "c1", "type": "ris", "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 1 Z 5", '
         '"quote": "exact words"}, {"id": "c2", "type": "file", "file_id": "...", "page": 2, "quote": "exact words"}], '
         '"proposed_parameters": [{"name": "notice_period", "label": "...", "value": "...", "why": "...", '
-        '"source": {"type": "file", "file_id": "...", "page": 3}}]}'
+        '"source": {"type": "file", "file_id": "...", "page": 3}}], '
+        '"findings": [{"clause": "6.4", "title": "Price increase at will", "file_id": "...", "page": 1, '
+        '"quote": "the exact clause wording, copied from the page", "issue": "one or two plain sentences", "cite": ["c1"]}]}'
     )
     prompt = json.dumps({
         "mode": mode,
@@ -227,6 +267,7 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "message": message,
         "history": history[-12:],
         "parameter_schema": [{k: p.get(k) for k in ("name", "label", "required_in", "sources", "format")}
+                             | ({"options": [o["value"] for o in p["options"]]} if p.get("options") else {})
                              for p in cfg["parameters"]],
         "known_parameters": state["params"],
         "missing_required": missing(cfg, state, mode),
@@ -237,6 +278,7 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "output_sections": [{k: s.get(k) for k in ("id", "requires_citation", "depends_on", "instruction")}
                             for s in tpl.get("sections", [])],
         "current_draft": current_draft(state),
+        "selected_finding": selected,
         "engine_note": retry_note,
     }, ensure_ascii=False)
     return system, prompt
@@ -257,10 +299,19 @@ def short_reply(reply: str, lang: str, updated: bool, max_sentences: int = 2, ma
     """When a draft is produced, the document on the right is the answer; the chat only says what happened."""
     text = re.sub(r"\*\*(.+?)\*\*", r"\1", " ".join(reply.split()))
     text = re.sub(r"\s*Datenquelle:\s*RIS[^.]*\.?", "", text).strip()
-    sentences = re.split(r"(?<=[.!?])\s+", text)
-    out = " ".join(sentences[:max_sentences]).strip()
-    if len(out) > max_chars:
-        out = out[:max_chars].rsplit(" ", 1)[0].rstrip(",;:") + " …"
+    sentences = [s for s in re.split(r"(?<=[.!?])\s+", text) if s]
+    # whole sentences only: never cut one off mid-way (a cut-off question loses what the user should answer)
+    kept: list[str] = []
+    for s in sentences[:max_sentences]:
+        if kept and len(" ".join(kept + [s])) > max_chars:
+            break
+        kept.append(s)
+    question = next((s for s in reversed(sentences) if s.endswith("?")), None)
+    if question and question not in kept:
+        kept = kept[:1] + [question]  # the user must see what they are asked
+    out = " ".join(kept).strip()
+    if len(out) > max_chars * 2:  # one runaway sentence: shorten, but at a word boundary
+        out = out[:max_chars * 2].rsplit(" ", 1)[0].rstrip(",;:") + " …"
     if not out:
         out = ({"de": "Ich habe das Dokument rechts aktualisiert.", "en": "I've updated the document on the right."}
                if updated else
@@ -285,7 +336,9 @@ def current_draft(state: dict[str, Any], max_chars: int = 24000) -> dict[str, An
         sections[sid_] = out
     cites = {cid: {k: c.get(k) for k in ("type", "label", "law", "paragraph", "pinpoint", "file_id", "page", "url", "quote")}
              for cid, c in draft.get("citations", {}).items()}
-    return {"title": draft.get("title"), "sections": sections, "citations": cites}
+    findings = [{k: f.get(k) for k in ("n", "clause", "title", "page", "quote", "issue", "cite", "revision")}
+                for f in draft.get("findings", [])]
+    return {"title": draft.get("title"), "sections": sections, "citations": cites, "findings": findings}
 
 
 def parse_payload(raw: Any) -> dict[str, Any]:
@@ -310,6 +363,24 @@ def parse_payload(raw: Any) -> dict[str, Any]:
 def _norm(text: str) -> str:
     text = text.casefold().replace("„", '"').replace("“", '"').replace("”", '"').replace("–", "-")
     return " ".join(re.sub(r"[^\w§%\-]+", " ", text).split())
+
+
+def locate(text: str, quote: str) -> tuple[int, int] | None:
+    """Where `quote` sits in `text` (start, end offsets in the original), matched the same tolerant way as
+    citation quotes (case, punctuation and whitespace ignored). None if it is not there."""
+    chars, index = [], []
+    for i, ch in enumerate(text):
+        for c in _norm(ch) or " ":
+            if c == " ":
+                if chars and chars[-1] != " ":
+                    chars.append(" "); index.append(i)
+            else:
+                chars.append(c); index.append(i)
+    q = _norm(quote)
+    pos = "".join(chars).find(q) if q else -1
+    if pos < 0:
+        return None
+    return index[pos], index[pos + len(q) - 1] + 1
 
 
 def verify_citations(citations: list[dict[str, Any]], evidence: list[dict[str, Any]],
@@ -433,6 +504,11 @@ def merge_parameters(cfg: dict[str, Any], state: dict[str, Any], payload: dict[s
             except ValueError:
                 warnings.append(f"Ignored {name}: '{value}' is not a YYYY-MM-DD date")
                 continue
+        option = normalize_option(spec, value)
+        if option is None:
+            warnings.append(f"Ignored {name}: '{value[:80]}' is none of {[o['value'] for o in spec['options']]}")
+            continue
+        value = option
         if value == old_values.get(name):
             continue  # unchanged: keep the original provenance
         source = {k: v for k, v in source.items() if k in {"type", "file_id", "page", "key"}}
@@ -494,9 +570,15 @@ def ris_citations_to_fetch(cfg: dict[str, Any], state: dict[str, Any], payload: 
 def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload: dict[str, Any],
                  evidence: list[dict[str, Any]], message: str,
                  merged: tuple[list[str], list[str]] | None = None, lang: str | None = None,
-                 doc_text: str = "") -> dict[str, Any]:
+                 doc_text: str = "", selected: dict[str, Any] | None = None) -> dict[str, Any]:
     """Merge one model answer into the session state and build the verified response."""
     lang = lang or detect_lang(message)
+    if selected:  # a turn about one selected clause may change that clause only: report and other findings stay
+        payload = {k: v for k, v in payload.items() if k not in {"sections", "findings"}}
+        payload["revisions"] = [r for r in payload.get("revisions") or []
+                                if isinstance(r, dict) and r.get("n") == selected.get("n")]
+    else:
+        payload = {k: v for k, v in payload.items() if k != "revisions"}
     tpl = template(cfg, mode)
     changed, warnings = merged if merged is not None else merge_parameters(cfg, state, payload, evidence)
     state["turn"] = state.get("turn", 0) + 1
@@ -537,6 +619,21 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
     sections: dict[str, Any] = dict(previous.get("sections", {}))
     citations: dict[str, Any] = dict(previous.get("citations", {}))
     dropped, kept, updated = [], [], []
+    id_map: dict[str, str] = {}
+
+    def register(old: str) -> str:
+        """Namespace ids per turn so old and new never collide; identical sources share one id."""
+        if old in id_map:
+            return id_map[old]
+        v = verified[old]
+        same = next((k for k, c in citations.items() if (c.get("url"), c.get("file_id"), c.get("page"),
+                     c.get("pinpoint"), c.get("quote")) == (v.get("url"), v.get("file_id"), v.get("page"),
+                     v.get("pinpoint"), v.get("quote"))), None)
+        new = same or f"t{state['turn']}-{old}"
+        citations[new] = {**v, "id": new}
+        id_map[old] = new
+        return new
+
     for spec in tpl.get("sections", []):
         sid_ = spec["id"]
         if sid_ not in new_sections:
@@ -557,15 +654,9 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
             if spec.get("requires_citation") and block.get("type") != "heading" and not cites and not reused:
                 dropped.append({"section": sid_, "text": _block_text(block)[:300]})
                 continue
-            # namespace ids per turn so old and new never collide; identical sources share one id
             new_ids = list(reused)
             for old in cites:
-                v = verified[old]
-                same = next((k for k, c in citations.items() if (c.get("url"), c.get("file_id"), c.get("page"),
-                             c.get("pinpoint"), c.get("quote")) == (v.get("url"), v.get("file_id"), v.get("page"),
-                             v.get("pinpoint"), v.get("quote"))), None)
-                new = same or f"t{state['turn']}-{old}"
-                citations[new] = {**v, "id": new}
+                new = register(old)
                 if new not in new_ids:
                     new_ids.append(new)
             # personal details used in this line: only parameters that are actually known
@@ -575,6 +666,58 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
         sections[sid_] = blocks
         updated.append(sid_)
     response.update({"dropped_claims": dropped, "kept_sections": kept, "updated_sections": updated})
+
+    # findings: flagged clauses, highlighted in the contract. Each needs its exact wording on that page of the
+    # upload AND a verified law citation; the count the user sees is the number that passed, not the model's.
+    if isinstance(payload.get("findings"), list):
+        findings, dropped_findings = [], []
+        for f in payload["findings"][:80]:
+            if not isinstance(f, dict):
+                continue
+            try:
+                page = int(f.get("page"))
+            except (TypeError, ValueError):
+                dropped_findings.append({**f, "reason": "no page"})
+                continue
+            quote = str(f.get("quote") or "")
+            page_text = next((e.get("text", "") for e in evidence if e.get("type") == "file"
+                              and e.get("file_id") == f.get("file_id") and e.get("pages") == [page]), None)
+            span = locate(page_text, quote) if page_text and len(_norm(quote)) >= 12 else None
+            if not span:
+                dropped_findings.append({**f, "reason": "clause wording not found verbatim on that page"})
+                continue
+            law = [register(c) for c in f.get("cite", []) if c in verified
+                   and verified[c]["type"] in {"ris", "web"} and verified[c].get("quote_verified")]
+            law += [c for c in f.get("cite", []) if c not in verified and citations.get(c, {}).get("type") in {"ris", "web"}]
+            if not law:
+                dropped_findings.append({**f, "reason": "no verified law citation"})
+                continue
+            if any(x["file_id"] == f["file_id"] and x["page"] == page and x["start"] < span[1] and span[0] < x["end"]
+                   for x in findings):
+                continue  # same wording flagged twice
+            findings.append({"file_id": f["file_id"], "page": page, "start": span[0], "end": span[1],
+                             "quote": page_text[span[0]:span[1]], "clause": str(f.get("clause") or "")[:40],
+                             "title": str(f.get("title") or "")[:120], "issue": str(f.get("issue") or "")[:600],
+                             "cite": list(dict.fromkeys(law))})
+        findings.sort(key=lambda x: (x["file_id"], x["page"], x["start"]))
+        for n, x in enumerate(findings, 1):
+            x["n"] = n
+        response["dropped_findings"] = dropped_findings
+    else:
+        findings = [dict(f) for f in previous.get("findings", [])]
+
+    # revisions: new wording for one flagged clause, shown as a redline in the contract
+    revised = []
+    for rev in payload.get("revisions") or []:
+        target = next((f for f in findings if f["n"] == rev.get("n")), None)
+        text = str(rev.get("text") or "").strip()
+        if not target or not text:
+            continue
+        cites = [register(c) for c in rev.get("cite", []) if c in verified and verified[c]["type"] in {"ris", "web"}]
+        cites += [c for c in rev.get("cite", []) if c not in verified and citations.get(c, {}).get("type") in {"ris", "web"}]
+        target["revision"] = {"text": text[:3000], "note": str(rev.get("note") or "")[:400], "cite": list(dict.fromkeys(cites))}
+        revised.append(target["n"])
+    response["revised_findings"] = revised
 
     cited_sections = [s["id"] for s in tpl.get("sections", []) if s.get("requires_citation")]
     has_cited_content = any(sections.get(s) for s in cited_sections)
@@ -591,8 +734,10 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
     title = (title_tpl.get(lang) or title_tpl.get("en") or cfg["title"]).format_map(
         {k: v.get("value", "") for k, v in state["params"].items()} | _Blank())
     used = {c for blocks in sections.values() for b in blocks for c in b.get("cite", [])}
+    used |= {c for f in findings for c in f["cite"] + (f.get("revision") or {}).get("cite", [])}
     citations = {k: v for k, v in citations.items() if k in used}
-    state["draft"] = {"title": title, "sections": sections, "citations": citations}
+    state["draft"] = {"title": title, "sections": sections, "citations": citations, "findings": findings}
+    response["findings"] = findings
     response.update({
         "reply": short_reply(str(payload.get("reply") or ""), lang, bool(previous.get("sections"))),
         "draft_title": title,

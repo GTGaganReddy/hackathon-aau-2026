@@ -102,9 +102,9 @@ def _numbered_canvas(labels: dict[str, str], font: str):
 
 
 def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: list[dict[str, Any]],
-               lang: str = "de") -> None:
+               lang: str = "de", labels_override: dict[str, str] | None = None) -> None:
     f = _fonts()
-    labels = TEXT.get(lang, TEXT["de"])
+    labels = {**TEXT.get(lang, TEXT["de"]), **(labels_override or {})}
     eyebrow = ParagraphStyle("Eyebrow", fontName=f["sans-bold"], fontSize=7.5, leading=10, textColor=MUTED,
                              spaceAfter=6, charSpace=1.2)
     title_style = ParagraphStyle("Title", fontName=f["serif"], fontSize=22, leading=27, textColor=NAVY,
@@ -124,7 +124,7 @@ def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: 
                                spaceAfter=7)
 
     def section_heading(text: str) -> list[Any]:
-        return [Paragraph(escape(str(text)).upper(), h2),
+        return [Paragraph(escape(str(text).upper()), h2),  # upper first: "&#x27;".upper() is not a valid entity
                 HRFlowable(width="100%", thickness=0.6, color=LINE, spaceBefore=0, spaceAfter=7)]
 
     story: list[Any] = [
@@ -146,6 +146,15 @@ def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: 
                                                  ("LEFTPADDING", (0, 0), (-1, -1), 10), ("TOPPADDING", (0, 0), (-1, -1), 6),
                                                  ("BOTTOMPADDING", (0, 0), (-1, -1), 6)])))
             story.append(Spacer(1, 6))
+        elif typ == "stamp":  # lawyer approval: green, bold, framed
+            story.append(Table([[Paragraph(f"<b>{escape(str(block.get('text', '')))}</b>", ParagraphStyle(
+                "Stamp", parent=body, textColor=colors.HexColor("#1f6b43"), alignment=TA_LEFT, spaceAfter=0))]],
+                colWidths=["100%"], style=TableStyle([
+                    ("BOX", (0, 0), (-1, -1), 1.2, colors.HexColor("#5aa77b")),
+                    ("BACKGROUND", (0, 0), (-1, -1), colors.HexColor("#e9f6ee")),
+                    ("LEFTPADDING", (0, 0), (-1, -1), 12), ("RIGHTPADDING", (0, 0), (-1, -1), 12),
+                    ("TOPPADDING", (0, 0), (-1, -1), 9), ("BOTTOMPADDING", (0, 0), (-1, -1), 9)])))
+            story.append(Spacer(1, 4))
         elif typ == "callout":
             story.append(Spacer(1, 8))
             story.append(Table([[Paragraph(_cited(block.get("text", "")), note)]], colWidths=["100%"],

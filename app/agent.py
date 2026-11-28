@@ -16,6 +16,7 @@ from zoneinfo import ZoneInfo
 
 import pymupdf as fitz
 
+from . import proc
 from .rag.index import RagIndex
 from .store import Store
 from .providers import get_key
@@ -64,17 +65,11 @@ async def run_python(store: Store, sid: str, code: str, file_ids: list[str]) -> 
             "--mount", f"type=bind,src={folder},dst=/workspace,readonly",
             "python:3.13-slim", "python", "-",
         ]
-        proc = await asyncio.create_subprocess_exec(
-            *command, stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-        )
         try:
-            out, err = await asyncio.wait_for(proc.communicate(code.encode()), timeout=15)
-        except asyncio.TimeoutError:
-            proc.kill()
-            await proc.wait()
+            exit_code, out, err = await proc.run(command, code.encode(), 15)
+        except TimeoutError:
             raise TimeoutError("Analysis exceeded 15 seconds")
-        return {"exit_code": proc.returncode, "stdout": out.decode(errors="replace")[:12000],
+        return {"exit_code": exit_code, "stdout": out.decode(errors="replace")[:12000],
                 "stderr": err.decode(errors="replace")[:2000], "manifest": manifest}
 
 

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -17,9 +18,10 @@ from dotenv import load_dotenv
 import uuid
 from datetime import datetime
 
-from . import evidence, workspace
+from . import cases, evidence, workspace
 from .domain import (apply_result, detect_lang, enrich_blocks, build_prompt, list_domains, load_domain, load_state, merge_parameters, param,
-                     parse_payload, prefill_from_profile, ris_citations_to_fetch, save_state)
+                     parse_payload, prefill_from_profile, ris_citations_to_fetch, ris_date, save_state,
+                     verify_citations)
 from .pdf import render_pdf
 from .runners import run_model
 from .rag.index import RagIndex, embedding_key
@@ -46,6 +48,7 @@ class ChatRequest(BaseModel):
     mode: str = "review"
     domain: str | None = Field(default=None, max_length=60)
     lang: str | None = Field(default=None, pattern="^(de|en)$")
+    focus: int | None = Field(default=None, ge=1, le=500)  # number of the flagged clause the user selected
 
 
 class PreferenceRequest(BaseModel):
@@ -75,7 +78,7 @@ def fail(exc: Exception) -> HTTPException:
         return HTTPException(404, str(exc))
     if isinstance(exc, ValueError):
         return HTTPException(400, str(exc))
-    return HTTPException(502, str(exc))
+    return HTTPException(502, str(exc) or f"{type(exc).__name__} (see the server console)")
 
 
 @app.get("/")
@@ -240,6 +243,170 @@ def window(sid: str, fid: str, page: int = 1, radius: int = 2) -> dict[str, Any]
         raise fail(exc) from exc
 
 
+@app.get("/api/sessions/{sid}/files/{fid}/text")
+def file_text(sid: str, fid: str) -> dict[str, Any]:
+    """All pages of an upload, as indexed: the text the findings' highlight offsets refer to."""
+    try:
+        f = store.file(sid, fid)
+        return store.window(sid, fid, 1, max(0, int(f["page_count"]) - 1))
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+# ---------------------------------------------------------------- lawyer review
+
+class LawyerRequest(BaseModel):
+    note: str = Field(default="", max_length=2000)
+    notary: bool = False  # "Do you also need a notary?"
+    lang: str | None = Field(default=None, pattern="^(de|en)$")
+
+
+class LawyerDecision(BaseModel):
+    decision: str = Field(pattern="^(approved|changes_requested)$")
+    name: str = Field(min_length=1, max_length=120)
+    note: str = Field(default="", max_length=4000)
+    finding_notes: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class LawyerWork(BaseModel):
+    finding_notes: dict[str, dict[str, Any]] = Field(default_factory=dict)
+
+
+class LawyerChat(BaseModel):
+    message: str = Field(min_length=1, max_length=8000)
+    focus: int | None = Field(default=None, ge=1, le=500)
+
+
+def case_contract(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """Full text of the case's uploads (the text the flags' offsets refer to)."""
+    out = []
+    for f in case.get("files") or []:
+        try:
+            meta = store.file(case["sid"], f["id"])
+            out.append(store.window(case["sid"], f["id"], 1, max(0, int(meta["page_count"]) - 1)))
+        except (KeyError, ValueError):
+            continue
+    return out
+
+
+@app.post("/api/sessions/{sid}/lawyer")
+def request_lawyer(sid: str, req: LawyerRequest) -> dict[str, Any]:
+    """Customer: 'Do you want a real lawyer to look at it?' -> yes."""
+    try:
+        store.require_session(sid)
+        path = DATA / sid / "draft.json"
+        draft = json.loads(path.read_text(encoding="utf-8")) if path.is_file() else None
+        case = cases.create(DATA, sid, draft, store.files(sid), req.note, req.lang or "en", req.notary)
+        return cases.summary(case)
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.get("/api/sessions/{sid}/lawyer")
+def lawyer_status(sid: str) -> dict[str, Any] | None:
+    case = cases.latest_for_session(DATA, sid)
+    return cases.summary(case) if case else None
+
+
+@app.get("/api/sessions/{sid}/verified.pdf")
+def verified_pdf(sid: str) -> FileResponse:
+    case = cases.latest_for_session(DATA, sid)
+    if not case or case["status"] != "approved" or not cases.verified_path(DATA, case["id"]).is_file():
+        raise HTTPException(404, "No verified document yet")
+    return FileResponse(cases.verified_path(DATA, case["id"]), media_type="application/pdf",
+                        filename="verified-review.pdf")
+
+
+@app.get("/lawyer")
+def lawyer_page() -> FileResponse:
+    return FileResponse(ROOT / "static" / "lawyer.html")
+
+
+@app.get("/api/lawyer/cases", dependencies=[Depends(local_settings_request)])
+def lawyer_cases() -> list[dict[str, Any]]:
+    return [cases.summary(c) for c in cases.all_cases(DATA)]
+
+
+@app.get("/api/lawyer/cases/{case_id}", dependencies=[Depends(local_settings_request)])
+def lawyer_case(case_id: str) -> dict[str, Any]:
+    try:
+        return cases.open_case(DATA, case_id)  # opening a waiting case marks it "in review" for the customer
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.get("/api/lawyer/cases/{case_id}/files/{fid}/text", dependencies=[Depends(local_settings_request)])
+def lawyer_case_text(case_id: str, fid: str) -> dict[str, Any]:
+    try:
+        case = cases.load(DATA, case_id)
+        f = store.file(case["sid"], fid)
+        return store.window(case["sid"], fid, 1, max(0, int(f["page_count"]) - 1))
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.post("/api/lawyer/cases/{case_id}/decision", dependencies=[Depends(local_settings_request)])
+def lawyer_decide(case_id: str, req: LawyerDecision) -> dict[str, Any]:
+    try:
+        case = cases.load(DATA, case_id)
+        return cases.decide(DATA, case_id, req.decision, req.name, req.note, req.finding_notes, case_contract(case))
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.put("/api/lawyer/cases/{case_id}/work", dependencies=[Depends(local_settings_request)])
+def lawyer_work(case_id: str, req: LawyerWork) -> dict[str, Any]:
+    """Autosave: approve/reject per flag, comments, edited wording."""
+    try:
+        return {"work": cases.save_work(DATA, case_id, req.finding_notes)}
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.post("/api/lawyer/cases/{case_id}/chat", dependencies=[Depends(local_settings_request)])
+async def lawyer_chat(case_id: str, req: LawyerChat) -> dict[str, Any]:
+    """The lawyer asks the AI about the case. Same tools and workspace as the customer's agent; legal statements
+    are verified the same way. Never changes the customer's review."""
+    try:
+        case = cases.load(DATA, case_id)
+        sid = case["sid"]
+        state = load_state(DATA, sid)
+        cfg = load_domain(state["domain"])
+        workspace.build(store, sid, cfg, state, store.preferences(sid), state.get("draft"))
+        as_of = ris_date(cfg, state)
+        system, prompt = cases.lawyer_prompt(case, as_of, req.message, req.focus)
+        run_id = uuid.uuid4().hex
+        payload = parse_payload(await run_model(selected_provider(DATA), store, sid, system, prompt, run_id))
+        ev = evidence.read(DATA, sid) + workspace.upload_evidence(store, sid)
+        verified, rejected = verify_citations(payload.get("citations") or [], ev, as_of)
+        sources = [c for c in verified.values() if c.get("quote_verified")]
+        number = {c["id"]: i for i, c in enumerate(sources, 1)}
+        reply = re.sub(r"\s*\[(c\d+)\]", lambda m: f" [{number[m.group(1)]}]" if m.group(1) in number else "",
+                       str(payload.get("reply") or "").strip())
+        numbers = {f["n"] for f in case["snapshot"].get("findings") or []}
+        sug = payload.get("suggestion") if isinstance(payload.get("suggestion"), dict) else None
+        if not sug or sug.get("n") not in numbers or not str(sug.get("text") or "").strip():
+            sug = None
+        else:
+            sug = {"n": sug["n"], "text": str(sug["text"]).strip()[:5000]}
+        steps = [e.get("tool") or e.get("type") for e in evidence.read(DATA, sid, run_id)]
+        answer = {"role": "assistant", "text": reply[:6000] or "-",
+                  "sources": sources, "unverified": len(rejected) + len(verified) - len(sources),
+                  "suggestion": sug, "steps": len(steps)}
+        chat = cases.add_chat(DATA, case_id, [{"role": "lawyer", "text": req.message, "focus": req.focus}, answer])
+        return {"message": chat[-1], "chat": chat}
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.get("/api/lawyer/cases/{case_id}/verified.pdf", dependencies=[Depends(local_settings_request)])
+def lawyer_verified_pdf(case_id: str) -> FileResponse:
+    path = cases.verified_path(DATA, case_id) if re.fullmatch(r"[a-f0-9]{32}", case_id) else None
+    if not path or not path.is_file():
+        raise HTTPException(404, "Not approved yet")
+    return FileResponse(path, media_type="application/pdf", filename="verified-review.pdf")
+
+
 @app.get("/api/library")
 def library_documents() -> list[dict[str, Any]]:
     return RagIndex().documents()
@@ -290,13 +457,21 @@ async def ris(law: str, paragraph: str, as_of: str) -> dict[str, Any]:
 
 
 async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, provider: str, runner=None,
-                   lang: str | None = None) -> dict[str, Any]:
+                   lang: str | None = None, focus: int | None = None) -> dict[str, Any]:
     """One user turn: fill schema -> model with tools -> verify -> (search again once) -> ask or draft."""
     runner = runner or run_model
     state = load_state(DATA, sid, domain_id)
     cfg = load_domain(state["domain"])
     prefs = store.preferences(sid)
     prefill_from_profile(cfg, state, prefs)
+    # old free-text profile entries (e.g. "Verbraucher gegenüber Unternehmer (Fitnessstudio)") are rewritten to the
+    # clean option, so no detail of an earlier contract follows the user into new conversations
+    for p in cfg["parameters"]:
+        key, item = p.get("profile_key"), state["params"].get(p["name"], {})
+        old = next((x for x in prefs if x["name"] == key), None) if key else None
+        if old and item.get("source", {}).get("type") == "profile" and item.get("value") != old["value"]:
+            store.set_preference(sid, key, item["value"], old.get("source", ""))
+    prefs = store.preferences(sid)
     history, files = store.messages(sid), store.files(sid)
     state["has_files"] = bool(files)  # an uploaded document can stand in for a pasted clause
     doc_text = workspace.upload_text(store, sid) if files else ""
@@ -304,9 +479,11 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
     all_evidence = lambda: evidence.read(DATA, sid) + uploads
     workspace.build(store, sid, cfg, state, prefs, state.get("draft"))
     retry_note, steps = "", []
+    # a selected flagged clause: this turn is about that clause only (the engine enforces it in apply_result)
+    selected = next((f for f in (state.get("draft") or {}).get("findings", []) if f.get("n") == focus), None) if focus else None
     for attempt in range(2):
         run_id = uuid.uuid4().hex
-        system, prompt = build_prompt(cfg, state, mode, message, history, files, prefs, retry_note, lang, doc_text)
+        system, prompt = build_prompt(cfg, state, mode, message, history, files, prefs, retry_note, lang, doc_text, selected)
         payload = parse_payload(await runner(provider, store, sid, system, prompt, run_id))
         run_evidence = evidence.read(DATA, sid, run_id)
         steps += [{k: e.get(k) for k in ("type", "query", "hits", "law", "paragraph", "as_of", "file_id", "pages", "question", "tool", "target")
@@ -320,10 +497,10 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
                 steps.append({"type": "ris", "law": law, "paragraph": paragraph, "as_of": as_of, "fetched_by": "engine"})
             except Exception as exc:  # citation stays unverified and is rejected below
                 merged[1].append(f"Could not fetch {law} § {paragraph} for {as_of}: {exc}")
-        response = apply_result(cfg, state, mode, payload, all_evidence(), message, merged, lang, doc_text)
+        response = apply_result(cfg, state, mode, payload, all_evidence(), message, merged, lang, doc_text, selected)
         searchable = [m for m in response["missing"] if "file" in (param(cfg, m) or {}).get("sources", [])]
         searched = any(e.get("type") in {"search", "workspace"} for e in run_evidence)
-        if attempt == 0 and searchable and files and not searched:
+        if attempt == 0 and searchable and files and not searched and not selected:
             retry_note = (f"Required parameters {searchable} are still missing and you did not search. "
                           "Look in the uploaded files now (Grep/Read in uploads/, or search_chunks); only ask the user if nothing is found.")
             continue
@@ -352,7 +529,8 @@ async def chat(sid: str, req: ChatRequest) -> dict[str, Any]:
         store.require_session(sid)
         if req.mode not in {"create", "review"}:
             raise ValueError("mode must be create or review")
-        response = await run_turn(sid, req.message, req.mode, req.domain, selected_provider(DATA), lang=req.lang)
+        response = await run_turn(sid, req.message, req.mode, req.domain, selected_provider(DATA), lang=req.lang,
+                                  focus=req.focus)
         store.add_message(sid, "user", req.message)
         store.add_message(sid, "assistant", str(response.get("reply", "")))
         blocks = response.get("blocks") or []
@@ -362,7 +540,8 @@ async def chat(sid: str, req: ChatRequest) -> dict[str, Any]:
             path = DATA / sid / "draft.pdf"
             render_pdf(path, title, blocks, citations, lang=req.lang or detect_lang(req.message))
             (DATA / sid / "draft.json").write_text(
-                json.dumps({"title": title, "blocks": blocks, "citations": citations}, ensure_ascii=False),
+                json.dumps({"title": title, "blocks": blocks, "citations": citations,
+                            "findings": response.get("findings") or []}, ensure_ascii=False),
                 encoding="utf-8",
             )
             response["pdf_url"] = f"/api/sessions/{sid}/draft.pdf"

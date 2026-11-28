@@ -218,7 +218,7 @@ class EngineTests(unittest.TestCase):
 
         async def runner2(provider, store, sid, system, prompt, run_id):
             known = json.loads(prompt)["known_parameters"]
-            self.assertEqual(known["consumer_status"]["value"], "ja, Privatperson")
+            self.assertEqual(known["consumer_status"]["value"], "Private person (Verbraucher)")  # stored as a clean option
             self.assertEqual(known["consumer_status"]["source"]["type"], "profile")
             return json.dumps({"reply": "ok"})
 

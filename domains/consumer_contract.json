@@ -20,6 +20,10 @@
       "required_in": ["review", "create"],
       "sources": ["input", "profile", "user"],
       "profile_key": "consumer_status",
+      "options": [
+        {"value": "Private person (Verbraucher)", "match": ["privat", "verbraucher", "consumer", "private", "ja", "yes"]},
+        {"value": "Business (Unternehmer)", "match": ["unternehm", "business", "firma", "gewerb", "company", "nein", "no"]}
+      ],
       "question": {"de": "Sind Sie bei diesem Vertrag Privatperson und Ihr Vertragspartner ein Unternehmen (ja/nein)?",
                    "en": "In this contract, are you a private person and the other side a business (yes/no)?"}
     },

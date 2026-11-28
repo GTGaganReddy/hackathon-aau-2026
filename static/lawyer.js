@@ -1,0 +1,276 @@
+// Counsel desk: cases | chat with the AI about the open case | the contract with the AI's flags.
+// The lawyer approves or rejects each flag and edits its wording directly in the contract; work autosaves.
+const $ = id => document.getElementById(id);
+const state = { cases: [], tab: 'open', current: null, notes: {}, view: 'contract', open: null, focus: null, contract: null, busy: false };
+const STATUS = { waiting: 'New', in_review: 'In review', approved: 'Approved', changes_requested: 'Changes requested' };
+
+function h(tag, cls = '', text = '') { const el = document.createElement(tag); if (cls) el.className = cls; if (text !== '') el.textContent = text; return el; }
+async function api(path, options = {}) {
+  const res = await fetch(path, options);
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail ? (typeof data.detail === 'string' ? data.detail : JSON.stringify(data.detail)) : `Request failed (${res.status})`);
+  return data;
+}
+const json = body => ({ method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+function when(iso) { try { return new Date(iso).toLocaleString('en-GB', { dateStyle: 'medium', timeStyle: 'short' }); } catch { return iso || ''; } }
+function pill(status) { return h('span', `pill ${status}`, STATUS[status] || status); }
+const stripMarks = t => String(t || '').replace(/\s*\[\d+\]/g, '');
+const isOpen = c => ['waiting', 'in_review'].includes(c?.status);
+const findings = () => state.current?.snapshot.findings || [];
+const cites = () => state.current?.snapshot.citations || [];
+const flagName = f => `${f.clause ? 'Clause ' + f.clause + ' · ' : ''}${f.title || ''}`;
+
+// ---------------------------------------------------------------- cases
+async function loadCases() {
+  try { state.cases = await api('/api/lawyer/cases'); } catch (e) { $('case-list').replaceChildren(h('div', 'empty-list', e.message)); return; }
+  renderList();
+}
+function renderList() {
+  const list = $('case-list'); list.replaceChildren();
+  const shown = state.cases.filter(c => state.tab === 'open' ? isOpen(c) : !isOpen(c));
+  $('tab-open').textContent = `Open (${state.cases.filter(isOpen).length})`;
+  $('tab-done').textContent = `Decided (${state.cases.filter(c => !isOpen(c)).length})`;
+  if (!shown.length) list.appendChild(h('div', 'empty-list', state.tab === 'open' ? 'No open requests. New ones appear here automatically.' : 'Nothing decided yet.'));
+  for (const c of shown) {
+    const card = h('button', `case-card${state.current?.id === c.id ? ' active' : ''}`); card.type = 'button';
+    const meta = h('div', 'case-meta'); meta.append(pill(c.status), h('span', '', when(c.created_at)), h('span', '', `${c.findings} flags`));
+    if (c.notary) meta.appendChild(h('span', 'pill notary', 'Notary'));
+    card.append(h('div', 'case-title', c.title || 'Contract review'), meta);
+    if (c.customer_note) card.appendChild(h('div', 'case-note', `“${c.customer_note}”`));
+    card.onclick = () => openCase(c.id);
+    list.appendChild(card);
+  }
+}
+async function openCase(id) {
+  let c;
+  try { c = await api(`/api/lawyer/cases/${id}`); } catch (e) { $('stage').replaceChildren(h('div', 'welcome', e.message)); return; }
+  state.current = c; state.open = null; state.focus = null; state.contract = null; state.view = 'contract';
+  state.notes = {};
+  for (const [n, v] of Object.entries((isOpen(c) ? c.work : (c.lawyer || {}).finding_notes) || {})) state.notes[n] = { ...v };
+  $('doc-title').textContent = c.snapshot.title || 'Contract review';
+  $('chat-title').textContent = (c.files || []).map(f => f.filename).join(', ') || 'This case';
+  $('doc-meta').replaceChildren(pill(c.status), ...(c.notary ? [h('span', 'pill notary', 'Notary requested')] : []), h('span', '', `Received ${when(c.created_at)}`));
+  $('doc-actions').classList.remove('hidden');
+  $('pdf-link').classList.toggle('hidden', c.status !== 'approved'); $('pdf-link').href = `/api/lawyer/cases/${c.id}/verified.pdf`;
+  $('chat-input').disabled = false; $('send').disabled = false;
+  renderChat(); renderFocus();
+  await loadContract();
+  renderDoc(); renderDecision();
+  await loadCases();
+}
+
+// ---------------------------------------------------------------- document
+async function loadContract() {
+  const c = state.current; state.contract = [];
+  for (const f of c.files || []) {
+    try { state.contract.push(await api(`/api/lawyer/cases/${c.id}/files/${f.id}/text`)); } catch (e) { state.contract.push({ file_id: f.id, filename: f.filename, error: e.message, pages: [] }); }
+  }
+}
+function flagState(f) {
+  const n = state.notes[f.n] || {};
+  return { verdict: n.verdict || null, text: n.text || '', note: n.note || '' };
+}
+function finalText(f) {  // the wording the approved contract will contain
+  const s = flagState(f);
+  if (s.text) return s.text;
+  if (s.verdict === 'agree' && f.revision) return f.revision.text;
+  return null;
+}
+function renderProgress() {
+  const all = findings().length, s = findings().map(flagState);
+  const a = s.filter(x => x.verdict === 'agree').length, r = s.filter(x => x.verdict === 'disagree').length, e = s.filter(x => x.text).length;
+  const p = $('progress'); p.classList.toggle('hidden', !all); p.replaceChildren();
+  const bar = h('div', 'bar'); const ia = h('i', 'a'); ia.style.width = `${all ? 100 * a / all : 0}%`; const ir = h('i', 'r'); ir.style.width = `${all ? 100 * r / all : 0}%`; bar.append(ia, ir);
+  p.append(h('span', '', `${a + r} of ${all} flags checked`), bar, h('span', '', `${a} approved · ${r} rejected · ${e} edited`));
+}
+function renderDoc() {
+  renderProgress();
+  $('view-contract').classList.toggle('on', state.view === 'contract'); $('view-report').classList.toggle('on', state.view === 'report');
+  const stage = $('stage'), scroll = stage.scrollTop; stage.replaceChildren();
+  const paper = h('article', 'paper'); stage.appendChild(paper);
+  const c = state.current;
+  const req = h('div', 'request'); req.appendChild(h('b', '', 'Request from the customer'));
+  req.appendChild(h('div', '', c.customer_note || 'No message.'));
+  if (c.notary) req.appendChild(h('div', 'notary', '⚖ The customer also needs a notary (e.g. certification or a notarial deed).'));
+  paper.appendChild(req);
+  if (state.view === 'report') { paper.appendChild(renderReport()); stage.scrollTop = 0; return; }
+  for (const doc of state.contract || []) {
+    if (doc.error) { paper.appendChild(h('p', 'error', doc.error)); continue; }
+    for (const p of doc.pages || []) {
+      paper.appendChild(h('div', 'page-no', `${doc.filename || 'Contract'} · page ${p.page}`));
+      const body = h('div', 'contract'); const chars = Array.from(p.text || ''); let pos = 0;
+      for (const f of findings().filter(x => x.file_id === doc.file_id && x.page === p.page).sort((a, b) => a.start - b.start)) {
+        if (f.start < pos) continue;
+        body.append(chars.slice(pos, f.start).join(''));
+        body.appendChild(flagMark(f, chars.slice(f.start, f.end).join('')));
+        if (state.open === f.n) body.appendChild(editor(f));
+        pos = f.end;
+      }
+      body.append(chars.slice(pos).join('')); paper.appendChild(body);
+    }
+  }
+  stage.scrollTop = scroll;
+}
+function flagMark(f, original) {
+  const s = flagState(f), final = finalText(f);
+  const m = h('mark', `${s.verdict === 'agree' ? 'approved' : s.verdict === 'disagree' ? 'rejected' : ''}${state.open === f.n ? ' active' : ''}`);
+  m.id = `flag-${f.n}`; m.tabIndex = 0;
+  m.title = `${f.n}. ${flagName(f)}\n${f.issue || ''}\nClick to check or edit`;
+  m.appendChild(h('sup', '', String(f.n)));
+  if (final && s.verdict !== 'disagree') m.append(h('del', '', original), ' ', h('ins', '', final));
+  else m.append(original);
+  const toggle = () => { state.open = state.open === f.n ? null : f.n; renderDoc(); if (state.open) setTimeout(() => $(`flag-${f.n}`)?.scrollIntoView({ block: 'nearest', behavior: 'smooth' }), 30); };
+  m.onclick = toggle; m.onkeydown = e => { if (e.key === 'Enter') toggle(); };
+  return m;
+}
+function lawLine(c, cls = 'ed-law') {
+  const line = h('div', cls); const a = h('a', '', c.label || c.law || 'Source');
+  a.href = c.url || '#'; a.target = '_blank'; a.rel = 'noopener noreferrer'; line.appendChild(a);
+  if (c.quote) { line.append(' '); line.appendChild(h('q', '', c.quote)); }
+  return line;
+}
+function editor(f) {
+  const c = state.current, ro = !isOpen(c), s = flagState(f);
+  const box = h('div', 'editor'); box.onclick = e => e.stopPropagation();
+  const head = h('div', 'ed-head'); const close = h('button', '', '×'); close.type = 'button'; close.title = 'Close';
+  close.onclick = () => { state.open = null; renderDoc(); };
+  head.append(h('strong', '', `${f.n} · ${flagName(f)}`), close); box.appendChild(head);
+  box.append(h('div', 'ed-label', 'AI flag'), h('div', '', f.issue || ''));
+  const laws = (f.cite || []).map(id => cites().find(x => x.id === id)).filter(Boolean);
+  if (laws.length) { box.appendChild(h('div', 'ed-label', 'Legal basis (verified against RIS)')); laws.forEach(x => box.appendChild(lawLine(x))); }
+  if (f.revision) {
+    box.append(h('div', 'ed-label', 'AI wording the customer asked for'), h('div', 'ed-ai', f.revision.text));
+  }
+  box.appendChild(h('div', 'ed-label', 'Wording in the contract'));
+  const ta = h('textarea'); ta.value = s.text || (s.verdict === 'agree' && f.revision ? f.revision.text : f.quote); ta.disabled = ro;
+  box.appendChild(ta);
+  box.appendChild(h('div', 'ed-label', 'Comment for the customer'));
+  const note = h('input'); note.value = s.note; note.placeholder = 'Optional'; note.maxLength = 1000; note.disabled = ro;
+  box.appendChild(note);
+  if (!ro) {
+    const act = h('div', 'ed-actions');
+    const set = (patch) => { state.notes[f.n] = { ...flagState(f), ...patch }; saveWork(); renderDoc(); };
+    const approve = h('button', `btn green${s.verdict === 'agree' ? ' on' : ''}`, s.verdict === 'agree' ? '✓ Approved' : '✓ Approve flag');
+    approve.type = 'button'; approve.onclick = () => set({ verdict: s.verdict === 'agree' ? null : 'agree', note: note.value, text: cleanText(ta.value, f) });
+    const reject = h('button', `btn red${s.verdict === 'disagree' ? ' on' : ''}`, s.verdict === 'disagree' ? '✕ Rejected' : '✕ Reject flag');
+    reject.type = 'button'; reject.onclick = () => set({ verdict: s.verdict === 'disagree' ? null : 'disagree', note: note.value, text: '' });
+    const save = h('button', 'btn', 'Save wording'); save.type = 'button';
+    save.onclick = () => set({ verdict: flagState(f).verdict || 'agree', note: note.value, text: cleanText(ta.value, f) });
+    const reset = h('button', 'btn', 'Original'); reset.type = 'button'; reset.title = 'Put the original contract wording back';
+    reset.onclick = () => { ta.value = f.quote; };
+    const ask = h('button', 'btn', 'Ask AI'); ask.type = 'button'; ask.onclick = () => { setFocus(f); $('chat-input').focus(); };
+    note.onchange = () => { state.notes[f.n] = { ...flagState(f), note: note.value }; saveWork(); };
+    act.append(approve, reject, h('span', 'spacer'), reset, save, ask); box.appendChild(act);
+  }
+  return box;
+}
+function cleanText(text, f) { const t = String(text || '').trim(); return t.replace(/\s+/g, ' ') === String(f.quote || '').replace(/\s+/g, ' ') ? '' : t; }
+let saveTimer;
+function saveWork() {
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async () => {
+    try { await api(`/api/lawyer/cases/${state.current.id}/work`, { method: 'PUT', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ finding_notes: state.notes }) }); }
+    catch (e) { addSystem(`Could not save: ${e.message}`); }
+  }, 400);
+}
+function renderReport() {
+  const r = h('div', 'report');
+  for (const b of state.current.snapshot.blocks || []) {
+    if (b.type === 'heading') r.appendChild(h('h3', '', b.text));
+    else if (b.type === 'bullets') { const ul = h('ul'); for (const i of b.items || []) ul.appendChild(h('li', '', stripMarks(typeof i === 'object' ? i.text : i))); r.appendChild(ul); }
+    else if (b.type === 'callout') r.appendChild(h('p', 'note', stripMarks(b.text)));
+    else r.appendChild(h('p', '', stripMarks(b.text)));
+  }
+  if (cites().length) { r.appendChild(h('h3', '', 'Sources')); cites().forEach(c => r.appendChild(lawLine(c, 'law'))); }
+  return r;
+}
+
+// ---------------------------------------------------------------- chat
+function setFocus(f) { state.focus = f; renderFocus(); }
+function renderFocus() {
+  const chip = $('chip'), f = state.focus; chip.classList.toggle('hidden', !f); chip.replaceChildren();
+  $('chat-input').placeholder = f ? `Ask about flag ${f.n} (${flagName(f)})` : 'Ask about this contract, or click "Ask AI" on a flag';
+  if (!f) return;
+  const x = h('button', '', '×'); x.type = 'button'; x.title = 'Clear'; x.onclick = () => setFocus(null);
+  chip.append(h('span', '', `${f.n} · ${flagName(f)} – „${f.quote}“`), x);
+}
+function renderChat() {
+  const box = $('messages'); box.replaceChildren();
+  const chat = state.current?.chat || [];
+  if (!chat.length) box.appendChild(h('div', 'chat-empty', 'Ask the AI anything about this contract, for example whether a flag really holds under the law, or for a better wording. It reads the contract, checks the law in RIS and cites its sources.'));
+  for (const m of chat) box.appendChild(chatMessage(m));
+  box.scrollTop = box.scrollHeight;
+}
+function chatMessage(m) {
+  const el = h('div', `msg ${m.role}`);
+  if (m.focus) { const f = findings().find(x => x.n === m.focus); el.appendChild(h('div', 'focus', `↳ ${m.focus} · ${f ? flagName(f) : ''}`)); }
+  el.append(m.text || '');
+  if (m.role === 'assistant') {
+    if ((m.sources || []).length) { const s = h('div', 'sources'); m.sources.forEach((c, i) => { const l = lawLine(c, 'src'); l.prepend(`[${i + 1}] `); s.appendChild(l); }); el.appendChild(s); }
+    if (m.unverified) el.appendChild(h('div', 'unverified', `${m.unverified} source${m.unverified === 1 ? '' : 's'} could not be verified and ${m.unverified === 1 ? 'is' : 'are'} not shown.`));
+    if (m.suggestion) {
+      const f = findings().find(x => x.n === m.suggestion.n);
+      const sug = h('div', 'suggest'); sug.append(h('div', 'lbl', `Suggested wording for flag ${m.suggestion.n}`), h('p', '', m.suggestion.text));
+      if (f && isOpen(state.current)) {
+        const use = h('button', 'btn', `Use in flag ${m.suggestion.n}`); use.type = 'button';
+        use.onclick = () => { state.notes[f.n] = { ...flagState(f), text: m.suggestion.text, verdict: flagState(f).verdict || 'agree' }; saveWork(); state.open = f.n; state.view = 'contract'; renderDoc(); $(`flag-${f.n}`)?.scrollIntoView({ block: 'center', behavior: 'smooth' }); };
+        sug.appendChild(use);
+      }
+      el.appendChild(sug);
+    }
+  }
+  return el;
+}
+function addSystem(text) { $('messages').appendChild(h('div', 'msg system', text)); }
+async function sendChat() {
+  const text = $('chat-input').value.trim(); if (!text || !state.current || state.busy) return;
+  state.busy = true; $('send').disabled = true; $('chat-input').value = '';
+  const box = $('messages'); box.querySelector('.chat-empty')?.remove();
+  box.appendChild(chatMessage({ role: 'lawyer', text, focus: state.focus?.n }));
+  const wait = h('div', 'msg assistant thinking', 'Reading the contract and checking the law…'); box.appendChild(wait); box.scrollTop = box.scrollHeight;
+  const caseId = state.current.id;
+  try {
+    const r = await api(`/api/lawyer/cases/${caseId}/chat`, json({ message: text, focus: state.focus?.n || null }));
+    if (state.current?.id === caseId) { state.current.chat = r.chat; renderChat(); }
+  } catch (e) { wait.remove(); addSystem(e.message); }
+  finally { state.busy = false; $('send').disabled = false; }
+}
+
+// ---------------------------------------------------------------- decision
+function renderDecision() {
+  const c = state.current, open = isOpen(c);
+  $('decision').classList.toggle('hidden', !open); $('decided').classList.toggle('hidden', open);
+  if (open) {
+    try { $('lawyer-name').value = localStorage.getItem('counsel-name') || ''; } catch {}
+    $('lawyer-note').value = ''; $('decision-error').classList.add('hidden');
+  } else {
+    const d = $('decided'); d.replaceChildren(h('span', '', `${STATUS[c.status]} by ${c.lawyer.name} on ${when(c.lawyer.decided_at)}.${c.lawyer.note ? ' “' + c.lawyer.note + '”' : ''}`));
+    if (c.status === 'approved') { const a = h('a', 'btn approve', 'Open the verified PDF ↗'); a.href = `/api/lawyer/cases/${c.id}/verified.pdf`; a.target = '_blank'; d.appendChild(a); }
+  }
+}
+async function decide(decision) {
+  const c = state.current; if (!c) return;
+  const name = $('lawyer-name').value.trim(), note = $('lawyer-note').value.trim(), err = $('decision-error');
+  err.classList.add('hidden');
+  if (!name) { err.textContent = 'Enter your name: it goes on the verified document.'; err.classList.remove('hidden'); $('lawyer-name').focus(); return; }
+  if (decision === 'changes_requested' && !note) { err.textContent = 'Tell the customer what should change.'; err.classList.remove('hidden'); $('lawyer-note').focus(); return; }
+  try { localStorage.setItem('counsel-name', name); } catch {}
+  for (const id of ['btn-approve', 'btn-changes']) $(id).disabled = true;
+  try {
+    await api(`/api/lawyer/cases/${c.id}/decision`, json({ decision, name, note, finding_notes: state.notes }));
+    await openCase(c.id);
+  } catch (e) { err.textContent = e.message; err.classList.remove('hidden'); }
+  finally { for (const id of ['btn-approve', 'btn-changes']) $(id).disabled = false; }
+}
+
+// ---------------------------------------------------------------- wiring
+$('decision').onsubmit = e => { e.preventDefault(); decide('approved'); };
+$('btn-changes').onclick = () => decide('changes_requested');
+$('send').onclick = sendChat;
+$('chat-input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } };
+$('view-contract').onclick = () => { state.view = 'contract'; renderDoc(); };
+$('view-report').onclick = () => { state.view = 'report'; renderDoc(); };
+$('tab-open').onclick = () => { state.tab = 'open'; $('tab-open').classList.add('active'); $('tab-done').classList.remove('active'); renderList(); };
+$('tab-done').onclick = () => { state.tab = 'done'; $('tab-done').classList.add('active'); $('tab-open').classList.remove('active'); renderList(); };
+loadCases();
+setInterval(loadCases, 15000);

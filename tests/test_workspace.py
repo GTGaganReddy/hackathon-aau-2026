@@ -13,7 +13,7 @@ import pymupdf as fitz
 
 import app.main as main
 from app import evidence, workspace
-from app.domain import load_domain, load_state, merge_parameters, missing, verify_citations
+from app.domain import load_domain, load_state, merge_parameters, missing, normalize_option, verify_citations
 from app.runners import _read_stream
 from app.store import Store
 
@@ -103,6 +103,79 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn("WHOLE-DOCUMENT REVIEW", seen["system"])
         self.assertNotIn("clause_text", r["missing"])
         self.assertIn({"type": "workspace", "tool": "Read", "target": "uploads/x/page-001.txt"}, r["steps"])
+
+    def test_profile_status_is_a_clean_option_not_contract_text(self):
+        from app.domain import prefill_from_profile
+        cfg = load_domain("consumer_contract")
+        spec = next(p for p in cfg["parameters"] if p["name"] == "consumer_status")
+        self.assertEqual(normalize_option(spec, "Verbraucher (Privatperson) gegenüber Unternehmer (Fitnessstudio)"),
+                         "Private person (Verbraucher)")
+        self.assertEqual(normalize_option(spec, "nein, als Firma"), "Business (Unternehmer)")
+        self.assertIsNone(normalize_option(spec, "maybe"))
+        # an old free-text profile entry from a gym chat prefills a clean value in a new chat
+        state = load_state(self.root, self.sid, "consumer_contract")
+        prefill_from_profile(cfg, state, [{"name": "consumer_status",
+                                           "value": "Verbraucher (Privatperson) gegenüber Unternehmer (Fitnessstudio)"}])
+        self.assertEqual(state["params"]["consumer_status"]["value"], "Private person (Verbraucher)")
+        self.assertNotIn("consumer_status", missing(cfg, state, "review"))
+
+    def test_reply_keeps_the_question_and_whole_sentences(self):
+        from app.domain import short_reply
+        reply = ("I reviewed your software development agreement with AlpenByte Software GmbH against the consumer "
+                 "protection rules in the KSchG and ABGB, and flagged 21 clauses that are probably not binding on you. "
+                 "Your profile says you are a consumer, but it names a fitness studio as the other side. "
+                 "Is this contract also one you signed as a private person?")
+        out = short_reply(reply, "en", False)
+        self.assertTrue(out.endswith("Is this contract also one you signed as a private person?"))
+        self.assertNotIn("…", out)
+
+    def test_findings_need_exact_wording_and_verified_law(self):
+        from app.domain import apply_result
+        cfg, state = load_domain("consumer_contract"), load_state(self.root, self.sid, "consumer_contract")
+        for k, v in {"contract_type": "Fitnessstudio", "consumer_status": "Private person (Verbraucher)",
+                     "contract_date": "2024-03-01"}.items():
+            state["params"][k] = {"value": v, "source": {"type": "input"}}
+        state["has_files"] = True
+        law_text = "Für den Verbraucher sind besonders solche Vertragsbestimmungen nicht verbindlich, nach denen ein höheres Entgelt zusteht"
+        ev = workspace.upload_evidence(self.store, self.sid) + [{
+            "type": "ris", "law": "KSchG", "paragraph": "6", "as_of": "2024-03-01", "url": "https://www.ris.bka.gv.at/x",
+            "text": law_text, "segments": []}]
+        fid = self.file["id"]
+        payload = {
+            "citations": [{"id": "c1", "type": "ris", "law": "KSchG", "paragraph": "6", "quote": "ein höheres Entgelt zusteht"}],
+            "sections": {"summary": [{"type": "paragraph", "text": "Problematisch.", "cite": ["c1"]}]},
+            "findings": [
+                {"clause": "2", "title": "Price", "file_id": fid, "page": 2, "quote": "den Monatsbeitrag jederzeit nach eigenem Ermessen", "issue": "x", "cite": ["c1"]},
+                {"clause": "9", "title": "Invented", "file_id": fid, "page": 2, "quote": "this sentence is not in the contract", "issue": "x", "cite": ["c1"]},
+                {"clause": "2b", "title": "No law", "file_id": fid, "page": 2, "quote": "Das Studio ist berechtigt", "issue": "x", "cite": []},
+            ]}
+        r = apply_result(cfg, state, "review", payload, ev, "Bitte prüfen", lang="de")
+        self.assertEqual([f["clause"] for f in r["findings"]], ["2"])
+        f = r["findings"][0]
+        page = workspace.upload_evidence(self.store, self.sid)[1]["text"]
+        self.assertEqual(page[f["start"]:f["end"]], f["quote"])
+        self.assertEqual(f["n"], 1)
+        self.assertTrue(all(c in {x["id"] for x in r["citations"]} for c in f["cite"]))
+        self.assertEqual({d["reason"] for d in r["dropped_findings"]},
+                         {"clause wording not found verbatim on that page", "no verified law citation"})
+        # a follow-up turn without findings keeps the earlier ones
+        r2 = apply_result(cfg, state, "review", {"sections": {}}, ev, "Danke", lang="de")
+        self.assertEqual(len(r2["findings"]), 1)
+
+        # selected clause: only that clause may change; report sections and findings from the model are ignored
+        report_before = json.dumps(state["draft"]["sections"])
+        sel = state["draft"]["findings"][0]
+        r3 = apply_result(cfg, state, "review", {
+            "reply": "Ich habe die Klausel fair formuliert.",
+            "sections": {"summary": [{"type": "paragraph", "text": "ALLES NEU", "cite": ["c1"]}]},
+            "findings": [],
+            "revisions": [{"n": 1, "text": "Der Monatsbeitrag kann nur nach § 6 KSchG angepasst werden.", "note": "fair", "cite": ["c1"]},
+                          {"n": 7, "text": "other clause"}]},
+            ev, "Bitte ändern", lang="de", selected=sel)
+        self.assertEqual(json.dumps(state["draft"]["sections"]), report_before)
+        self.assertEqual(r3["revised_findings"], [1])
+        self.assertEqual(r3["findings"][0]["revision"]["text"], "Der Monatsbeitrag kann nur nach § 6 KSchG angepasst werden.")
+        self.assertEqual(r3["findings"][0]["quote"], sel["quote"])  # the original wording stays for the redline
 
     def test_stream_json_parsing(self):
         lines = [

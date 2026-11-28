@@ -39,7 +39,7 @@
       </div>
       <div class="compose-wrap">
         <div class="mode-row"><span id="mode-label" class="mode-pill">Review mode</span><select id="domain-select" class="mode-pill" title="Domain config"></select><span class="compose-hint">Sources are shown with each finding</span></div>
-        <div class="composer">
+        <div class="composer"><div id="focus-chip" class="focus-chip hidden"></div>
           <textarea id="message-input" rows="2" placeholder="Ask about a contract, or describe what you need..."></textarea>
           <div class="compose-actions">
             <label class="attach" title="Attach a PDF, Word or text file">＋<input id="file-input" type="file" accept=".pdf,.docx,.txt" hidden></label>
@@ -52,7 +52,7 @@
     </main>
 
     <section class="document-pane">
-      <header class="document-header"><div><div class="eyebrow">DOCUMENT WORKSPACE</div><h2 id="document-title">Your document</h2></div><div class="document-actions"><a id="office-viewer" class="button-secondary hidden" target="_blank" rel="noopener noreferrer">Open editor ↗</a><span class="doc-pair"><button id="verify" class="button-secondary verify-button" type="button" aria-busy="false"><span class="btn-label">Verify</span><span class="btn-spinner" aria-hidden="true"></span></button><a id="download" class="button-secondary hidden" download="draft.pdf">↓ Download PDF</a></span><button id="open-sources" class="button-secondary hidden" aria-pressed="false">☷ Sources</button></div></header>
+      <header class="document-header"><div><div class="eyebrow">DOCUMENT WORKSPACE</div><h2 id="document-title">Your document</h2></div><div class="document-actions"><button id="ask-lawyer" class="button-secondary lawyer-btn hidden"></button><a id="office-viewer" class="button-secondary hidden" target="_blank" rel="noopener noreferrer">Open editor ↗</a><button id="open-findings" class="button-secondary hidden"></button><span class="doc-pair"><button id="verify" class="button-secondary verify-button" type="button" aria-busy="false"><span class="btn-label">Verify</span><span class="btn-spinner" aria-hidden="true"></span></button><a id="download" class="button-secondary hidden" download="draft.pdf">↓ Download PDF</a></span><button id="open-sources" class="button-secondary hidden" aria-pressed="false">☷ Sources</button></div></header>
       <div class="document-stage" id="document-stage">
         <div class="empty-document" id="empty-document">
           <div class="paper-ghost"><span></span><span></span><span></span><span></span><span></span></div>
@@ -62,7 +62,7 @@
         </div>
         <iframe id="pdf-frame" class="hidden" title="Document preview"></iframe>
         <div id="text-preview" class="text-preview hidden"></div>
-        <div id="draft-view" class="draft-view hidden"></div>
+        <div id="draft-view" class="draft-view hidden"></div><div id="findings-view" class="findings-view hidden"></div>
       </div>
       <div class="document-footer"><span><span class="tiny-dot"></span> Local demo workspace</span><span id="page-hint">Select a source to inspect its pages</span></div>
     </section>
@@ -74,6 +74,14 @@
     <div class="drawer-tabs"><button data-tab="sources" class="active">Sources</button><button data-tab="skills">Skills</button><button data-tab="memory">Memory</button><button data-tab="settings">Settings</button></div>
     <div id="drawer-content" class="drawer-content"></div>
   </aside>
+  <div id="lawyer-modal" class="modal-backdrop hidden" role="dialog" aria-modal="true" aria-labelledby="lawyer-modal-title">
+    <div class="modal">
+      <div class="modal-seal">⚖</div>
+      <h2 id="lawyer-modal-title"></h2>
+      <div id="lawyer-modal-body" class="modal-body"></div>
+      <div id="lawyer-modal-actions" class="modal-actions"></div>
+    </div>
+  </div>
   <script src="/static/app.js"></script>
 </body>
 </html>
