@@ -1,5 +1,5 @@
 const $ = (id) => document.getElementById(id);
-const state = { lang: (() => { try { return localStorage.getItem('clause-studio-lang') || (navigator.language.startsWith('de') ? 'de' : 'en'); } catch { return 'de'; } })(), sid: null, mode: 'review', sessions: [], files: [], messages: [], preferences: [], tab: 'sources', query: '', offset: 0, results: [], health: {}, providers: null, loginTimer: null };
+const state = { showSources: (() => { const q = new URLSearchParams(location.search).get('sources'); if (q !== null) return q === '1'; try { return localStorage.getItem('clause-studio-show-sources') === '1'; } catch { return false; } })(), lang: (() => { try { return localStorage.getItem('clause-studio-lang') || (navigator.language.startsWith('de') ? 'de' : 'en'); } catch { return 'de'; } })(), sid: null, mode: 'review', sessions: [], files: [], messages: [], preferences: [], tab: 'sources', query: '', offset: 0, results: [], health: {}, providers: null, loginTimer: null };
 
 const I18N = [
   // [selector, English, German, attribute]
@@ -22,7 +22,6 @@ const I18N = [
   ['#empty-document h3', 'A space for the work itself', 'Platz für das Ergebnis'],
   ['#empty-document p', 'Upload a contract to inspect it here. A new draft will appear as a PDF when it is ready.', 'Laden Sie einen Vertrag hoch, um ihn hier anzusehen. Der Bericht erscheint hier als PDF.'],
   ['#download', '↓ Download PDF', '↓ PDF herunterladen'],
-  ['#open-sources', '☷ Sources', '☷ Quellen'],
 ];
 const T = {
   en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', working: 'Checking sources …', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
@@ -44,7 +43,7 @@ function applyLang() {
   }
   document.documentElement.lang = state.lang;
   $('lang-toggle').textContent = state.lang === 'de' ? 'EN' : 'DE';
-  updateMode(); refreshHealth();
+  updateMode(); refreshHealth(); applySourcesMode();
 }
 async function api(path, options = {}) {
   const r = await fetch(path, options);
@@ -142,20 +141,28 @@ function appendMessage(role, text, citations = []) {
   // plain text for end users: drop simple markdown (**bold**, # headings) the model may still emit
   const clean = String(text || '').replace(/\*\*(.+?)\*\*/g, '$1').replace(/^#{1,6}\s+/gm, '');
   const el = h('div', `message ${role}`, clean);
-  for (const source of citations) {
+  // sources are one click away, not shown by default
+  const shown = citations.filter(c => (c.file_id && c.page) || /^https:\/\//.test(c.url || c.citation_url || ''));
+  let target = el;
+  if (shown.length) {
+    target = h('details', 'msg-sources');
+    target.appendChild(h('summary', '', `${state.lang === 'de' ? 'Quellen' : 'Sources'} (${shown.length})`));
+    el.appendChild(target);
+  }
+  for (const source of shown) {
     if (source.file_id && source.page) {
       const label = `${source.filename || source.title || 'Uploaded file'} · page ${source.page}`;
       const button = h('button', 'cite cite-button', label);
       button.onclick = () => openCitationPage(source.file_id, Number(source.page));
-      el.appendChild(button);
-      if (source.quote) el.appendChild(h('span', 'quote', `„${source.quote}“`));
+      target.appendChild(button);
+      if (source.quote) target.appendChild(h('span', 'quote', `„${source.quote}“`));
       continue;
     }
     const url = source.url || source.citation_url;
     if (!url || !/^https:\/\//.test(url)) continue;
     const a = h('a', 'cite', `${source.label || source.title || source.law || 'Source'} · ${source.attribution || (url.includes('ris.bka.gv.at') ? 'Datenquelle: RIS' : 'Source')}`);
-    a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; el.appendChild(a);
-    if (source.quote) el.appendChild(h('span', 'quote', `„${source.quote}“`));
+    a.href = url; a.target = '_blank'; a.rel = 'noopener noreferrer'; target.appendChild(a);
+    if (source.quote) target.appendChild(h('span', 'quote', `„${source.quote}“`));
   }
   $('messages').appendChild(el);
   $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
@@ -218,7 +225,7 @@ async function loadSession(sid) {
   else showEmpty();
 }
 function showEmpty() {
-  $('draft-view').classList.add('hidden');
+  $('draft-view').classList.add('hidden'); $('open-sources').classList.add('hidden');
   $('document-title').textContent = 'Your document';
   $('empty-document').classList.remove('hidden');
   $('pdf-frame').classList.add('hidden');
@@ -228,7 +235,7 @@ function showEmpty() {
 }
 function showFile(file) {
   $('document-title').textContent = file.filename;
-  $('draft-view').classList.add('hidden');
+  $('draft-view').classList.add('hidden'); $('open-sources').classList.add('hidden');
   $('empty-document').classList.add('hidden');
   $('download').classList.add('hidden');
   $('office-viewer').classList.add('hidden');
@@ -245,57 +252,137 @@ function showFile(file) {
   }
   $('page-hint').textContent = `${file.page_count} indexed page${file.page_count === 1 ? '' : 's'}`;
 }
-function citedText(text, order) {
-  // "… text [1] [2]" -> text node + superscript links to the source list (no innerHTML)
-  const frag = document.createDocumentFragment();
-  const parts = String(text || '').split(/\s*\[(\d+)\]/);
-  parts.forEach((part, i) => {
-    if (i % 2 === 0) { if (part) frag.appendChild(document.createTextNode(part)); return; }
-    const sup = h('sup', 'cite-mark'); const a = h('a', '', part); a.href = `#src-${part}`;
-    a.onclick = e => { e.preventDefault(); const t = document.getElementById(`src-${part}`); if (t) { t.scrollIntoView({ behavior: 'smooth', block: 'center' }); t.classList.add('flash'); setTimeout(() => t.classList.remove('flash'), 1200); } };
-    sup.appendChild(a); frag.appendChild(sup);
-  });
-  return frag;
+const MARK_RE = /\s*\[(\d+)\]/g;
+function stripMarks(text) { return String(text || '').replace(MARK_RE, ''); }
+function markNumbers(text) { return [...String(text || '').matchAll(MARK_RE)].map(m => Number(m[1])); }
+function tr(de, en) { return state.lang === 'de' ? de : en; }
+
+// one floating card for all tags: full source on hover/focus (content set as text, never HTML)
+function tipEl() {
+  let tip = document.getElementById('tag-tip');
+  if (!tip) { tip = h('div', 'tag-tip hidden'); tip.id = 'tag-tip'; tip.setAttribute('role', 'tooltip'); document.body.appendChild(tip); }
+  return tip;
+}
+function showTip(anchor, lines) {
+  const tip = tipEl(); tip.replaceChildren();
+  for (const [cls, text] of lines) if (text) tip.appendChild(h('div', cls, text));
+  tip.classList.remove('hidden');
+  const r = anchor.getBoundingClientRect(), w = Math.min(380, window.innerWidth - 24);
+  tip.style.width = w + 'px';
+  tip.style.left = Math.max(12, Math.min(r.left, window.innerWidth - w - 12)) + 'px';
+  const below = r.bottom + 8, height = tip.offsetHeight;
+  tip.style.top = (below + height > window.innerHeight - 8 ? Math.max(8, r.top - height - 8) : below) + 'px';
+}
+function hideTip() { tipEl().classList.add('hidden'); }
+function makeTag(kind, text, lines, onClick) {
+  const tag = h(onClick ? 'button' : 'span', `src-tag tag-${kind}`, text);
+  tag.tabIndex = 0;
+  tag.onmouseenter = tag.onfocus = () => showTip(tag, lines);
+  tag.onmouseleave = tag.onblur = hideTip;
+  if (onClick) { tag.type = 'button'; tag.onclick = e => { e.preventDefault(); hideTip(); onClick(); }; }
+  return tag;
+}
+function citationTag(c) {
+  if (!c) return null;
+  const quote = c.quote ? `„${c.quote}“` : '';
+  if (c.type === 'ris' || /ris\.bka\.gv\.at/.test(c.url || '')) {
+    const label = String(c.label || '').replace(/\s*\(Fassung[^)]*\)/, '');
+    return makeTag('ris', `RIS · ${label}`, [['tip-title', c.label], ['tip-attr', c.attribution || 'Datenquelle: RIS'], ['tip-quote', quote],
+      ['tip-hint', tr('Klicken öffnet den Paragraphen im RIS', 'Click to open the paragraph in RIS')]],
+      () => window.open(c.url, '_blank', 'noopener'));
+  }
+  if (c.file_id && c.page) {
+    return makeTag('file', `${tr('Dokument', 'Document')} · ${tr('S.', 'p.')} ${c.page}`,
+      [['tip-title', c.label || c.filename], ['tip-quote', quote], ['tip-hint', tr('Klicken öffnet die Seite', 'Click to open the page')]],
+      () => openCitationPage(c.file_id, Number(c.page)));
+  }
+  if (c.url) {
+    const host = c.url.replace(/^https?:\/\/(www\.)?/, '').split('/')[0];
+    return makeTag('web', host, [['tip-title', c.label], ['tip-attr', c.attribution], ['tip-quote', quote],
+      ['tip-hint', tr('Klicken öffnet die Seite', 'Click to open the page')]], () => window.open(c.url, '_blank', 'noopener'));
+  }
+  return null;
+}
+function focusChatMessage(text) {
+  const target = [...document.querySelectorAll('.message.user')].find(m => m.textContent.trim() === String(text || '').trim());
+  if (!target) return;
+  target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  target.classList.add('flash'); setTimeout(() => target.classList.remove('flash'), 1400);
+}
+function factTag(f) {
+  const s = f.source || {};
+  const value = `${f.label}: ${f.value}`;
+  if (s.type === 'profile') return makeTag('profile', tr('Profil', 'Profile'),
+    [['tip-title', value], ['tip-attr', tr('Aus Ihrem Profil – in einem früheren Gespräch gelernt', 'From your profile – learned in an earlier conversation')]]);
+  if (s.type === 'file') return makeTag('file', `${tr('Dokument', 'Document')} · ${tr('S.', 'p.')} ${s.page}`,
+    [['tip-title', value], ['tip-hint', tr('Klicken öffnet die Seite', 'Click to open the page')]], () => openCitationPage(s.file_id, Number(s.page)));
+  const asked = s.asked && s.type === 'user';
+  return makeTag(asked ? 'asked' : 'you', asked ? tr('Ihre Antwort', 'Your answer') : tr('Ihre Angabe', 'Your input'),
+    [['tip-title', value],
+     ['tip-attr', asked ? `${tr('Agent fragte', 'Agent asked')}: „${s.asked}“` : ''],
+     ['tip-quote', s.said ? `${tr('Sie schrieben', 'You wrote')}: „${s.said}“` : ''],
+     ['tip-hint', s.said ? tr('Klicken zeigt die Nachricht im Chat', 'Click to show the message in the chat') : '']],
+    s.said ? () => focusChatMessage(s.said) : null);
+}
+function tagRow(block, texts, citations) {
+  const numbers = (block.cites && block.cites.length) ? block.cites : [...new Set(texts.flatMap(markNumbers))];
+  const tags = numbers.map(n => citationTag(citations[n - 1])).filter(Boolean);
+  for (const f of block.facts || []) tags.push(factTag(f));
+  if (!tags.length) tags.push(makeTag('draft', tr('KI-Entwurf', 'AI draft'),
+    [['tip-title', tr('Vom Agenten formuliert', 'Worded by the agent')], ['tip-attr', tr('Keine Quelle – Vertragstext zur Prüfung, keine Rechtsaussage', 'No source – contract wording to review, not a legal statement')]]));
+  const row = h('span', 'tag-row');
+  for (const t of tags) row.appendChild(t);
+  return row;
 }
 function renderDraftView(draft) {
+  hideTip();
   const root = $('draft-view'); root.replaceChildren();
+  const citations = draft.citations || [];
   const paper = h('article', 'paper');
-  paper.appendChild(h('div', 'paper-eyebrow', state.lang === 'de' ? 'ENTWURF · ZUR PRÜFUNG' : 'DRAFT · FOR REVIEW'));
+  paper.appendChild(h('div', 'paper-eyebrow', tr('ENTWURF · ZUR PRÜFUNG', 'DRAFT · FOR REVIEW')));
   paper.appendChild(h('h1', 'paper-title', draft.title || ''));
   for (const b of draft.blocks || []) {
     if (b.type === 'heading') { paper.appendChild(h('h2', 'paper-h2', b.text)); continue; }
+    if (b.type === 'callout') { paper.appendChild(h('p', 'paper-note', stripMarks(b.text))); continue; }
     if (b.type === 'bullets') {
+      const items = (b.items || []).map(i => (typeof i === 'object' ? i.text : i));
       const list = h(b.numbered ? 'ol' : 'ul', 'paper-list');
-      for (const item of b.items || []) { const li = h('li'); li.appendChild(citedText(typeof item === 'object' ? item.text : item)); list.appendChild(li); }
+      items.forEach((text, i) => {
+        const li = h('li', '', stripMarks(text));
+        if (i === items.length - 1) li.appendChild(tagRow(b, items, citations));
+        list.appendChild(li);
+      });
       paper.appendChild(list); continue;
     }
-    const el = h(b.type === 'quote' ? 'blockquote' : 'p', b.type === 'callout' ? 'paper-note' : b.type === 'quote' ? 'paper-quote' : 'paper-p');
-    el.appendChild(citedText(b.text)); paper.appendChild(el);
+    const el = h(b.type === 'quote' ? 'blockquote' : 'p', b.type === 'quote' ? 'paper-quote' : 'paper-p', stripMarks(b.text));
+    el.appendChild(tagRow(b, [b.text], citations));
+    paper.appendChild(el);
   }
-  if ((draft.citations || []).length) {
-    paper.appendChild(h('h2', 'paper-h2', state.lang === 'de' ? 'Quellen' : 'Sources'));
-    const list = h('ol', 'paper-sources');
-    draft.citations.forEach((c, i) => {
-      const li = h('li'); li.id = `src-${i + 1}`;
-      const label = h('span', 'src-label', c.label || c.title || 'Source'); li.appendChild(label);
-      if (c.attribution) li.appendChild(h('span', 'src-attr', c.attribution));
-      if (c.url && /^https:\/\//.test(c.url)) { const a = h('a', 'src-link', c.url.replace(/^https:\/\/(www\.)?/, '')); a.href = c.url; a.target = '_blank'; a.rel = 'noopener noreferrer'; li.appendChild(a); }
-      else if (c.file_id && c.page) { const btn = h('button', 'src-link', `${state.lang === 'de' ? 'Seite' : 'page'} ${c.page}`); btn.onclick = () => openCitationPage(c.file_id, Number(c.page)); li.appendChild(btn); }
-      if (c.quote) li.appendChild(h('q', 'src-quote', c.quote));
-      list.appendChild(li);
-    });
-    paper.appendChild(list);
-  }
+  state.sourceCount = citations.length;
   root.appendChild(paper); root.scrollTop = 0;
+  root.onscroll = hideTip;
+  applySourcesMode();
+}
+function applySourcesMode() {
+  // citation mode: clean reading view by default; the switch reveals numbers, highlights and the source list
+  $('draft-view').classList.toggle('show-sources', state.showSources);
+  const btn = $('open-sources');
+  const n = state.sourceCount || 0;
+  btn.textContent = state.showSources
+    ? (state.lang === 'de' ? '✓ Herkunft sichtbar' : '✓ Sources shown')
+    : (state.lang === 'de' ? '☷ Herkunft anzeigen' : '☷ Show sources');
+  btn.classList.toggle('active', state.showSources);
+  btn.setAttribute('aria-pressed', String(state.showSources));
+  btn.title = state.lang === 'de' ? 'Belege im Dokument ein- oder ausblenden' : 'Show or hide the sources in the document';
 }
 function hideStage() {
-  for (const id of ['empty-document', 'text-preview', 'pdf-frame', 'draft-view']) $(id).classList.add('hidden');
+  for (const id of ['empty-document', 'text-preview', 'pdf-frame', 'draft-view', 'open-sources']) $(id).classList.add('hidden');
 }
 function showDraft(url, title, draft) {
   $('document-title').textContent = title || (state.lang === 'de' ? 'Entwurf' : 'Draft');
   hideStage();
   if (draft && (draft.blocks || []).length) {
-    renderDraftView(draft); $('draft-view').classList.remove('hidden');
+    renderDraftView(draft); $('draft-view').classList.remove('hidden'); $('open-sources').classList.remove('hidden');
   } else {
     $('pdf-frame').src = `${url}?v=${Date.now()}#toolbar=0&navpanes=0&view=FitH`; $('pdf-frame').classList.remove('hidden');
   }
@@ -589,7 +676,11 @@ $('message-input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.
 $('file-input').onchange = e => upload(e.target.files[0]);
 $('stage-file-input').onchange = e => upload(e.target.files[0]);
 $('open-workspace').onclick = () => openDrawer('sources');
-$('open-sources').onclick = () => openDrawer('sources');
+$('open-sources').onclick = () => {
+  state.showSources = !state.showSources;
+  try { localStorage.setItem('clause-studio-show-sources', state.showSources ? '1' : '0'); } catch {}
+  applySourcesMode();
+};
 $('open-skills').onclick = () => openDrawer('skills');
 $('open-settings').onclick = () => openDrawer('settings');
 $('close-drawer').onclick = closeDrawer;
