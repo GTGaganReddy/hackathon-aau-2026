@@ -17,6 +17,7 @@ from pathlib import Path
 from typing import Any
 
 from .providers import claude_env, claude_status, find_claude
+from . import evidence, workspace
 from .store import Store
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -26,6 +27,27 @@ TOOL_SERVER = "contract_workspace"
 def tool_server(store: Store, sid: str, run_id: str) -> dict[str, Any]:
     return {"command": sys.executable,
             "args": [str(ROOT / "app" / "codex_tools.py"), sid, str(store.root), run_id]}
+
+
+def _read_stream(text: str, store: Store, sid: str, run_id: str) -> dict[str, Any] | None:
+    """Parse Claude Code's stream-json: log each workspace read/grep as a step, return the final result object."""
+    final = None
+    for line in text.splitlines():
+        try:
+            event = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if event.get("type") == "result":
+            final = event
+        elif event.get("type") == "assistant":
+            for block in (event.get("message") or {}).get("content") or []:
+                if isinstance(block, dict) and block.get("type") == "tool_use" and block.get("name") in {"Read", "Grep", "Glob"}:
+                    inp = block.get("input") or {}
+                    target = str(inp.get("file_path") or inp.get("pattern") or inp.get("path") or "")
+                    target = target.replace("\\", "/").split("clause-workspaces/", 1)[-1]
+                    target = target[len(sid) + 1:] if target.startswith(sid + "/") else target
+                    evidence.log(store.root, sid, run_id, {"type": "workspace", "tool": block["name"], "target": target[:200]})
+    return final
 
 
 async def run_claude_account(store: Store, sid: str, system: str, prompt: str, run_id: str) -> str:
@@ -38,12 +60,18 @@ async def run_claude_account(store: Store, sid: str, system: str, prompt: str, r
         folder = Path(temp)
         config = folder / "mcp.json"
         config.write_text(json.dumps({"mcpServers": {TOOL_SERVER: tool_server(store, sid, run_id)}}), encoding="utf-8")
+        work = workspace.path(sid)
+        cwd = work if work.is_dir() else folder
         args = [
             exe, "-p",
-            "--output-format", "json",
+            "--output-format", "stream-json", "--verbose",
             "--mcp-config", str(config), "--strict-mcp-config",
-            "--tools", "",                              # no built-in file/shell/web tools
-            "--allowedTools", f"mcp__{TOOL_SERVER}",    # only our bounded evidence tools
+            # The agent explores its read-only workspace (cwd) with Read/Grep/Glob and loops freely; no shell,
+            # no writes, no web. Everything else goes through our bounded MCP tools, which log their evidence.
+            "--tools", "Read,Grep,Glob",
+            "--allowedTools", f"Read,Grep,Glob,mcp__{TOOL_SERVER}",
+            "--disallowedTools", "Bash,Write,Edit,WebFetch,WebSearch,Task",
+            "--setting-sources", "project",              # not the user's own hooks/permissions
             "--system-prompt", system,
         ]
         # Speed/quality knobs. Effort "low" was ~25% faster with identical verified output in our test run;
@@ -54,18 +82,18 @@ async def run_claude_account(store: Store, sid: str, system: str, prompt: str, r
         if effort in {"low", "medium", "high", "xhigh", "max"}:
             args += ["--effort", effort]
         proc = await asyncio.create_subprocess_exec(
-            *args, cwd=str(folder), env=claude_env(),
+            *args, cwd=str(cwd), env=claude_env(),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
         )
         try:
-            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")), timeout=300)
+            out, err = await asyncio.wait_for(proc.communicate(prompt.encode("utf-8")),
+                                              timeout=int(os.getenv("CLAUDE_TIMEOUT", "600")))
         except asyncio.TimeoutError:
             proc.kill()
             await proc.wait()
-            raise RuntimeError("Claude Code took longer than five minutes")
-    try:
-        result = json.loads(out.decode("utf-8", errors="replace"))
-    except json.JSONDecodeError:
+            raise RuntimeError("Claude Code took longer than the time limit")
+    result = _read_stream(out.decode("utf-8", errors="replace"), store, sid, run_id)
+    if result is None:
         raise RuntimeError("Claude Code failed: " + (err or out).decode("utf-8", errors="replace")[-1200:])
     if result.get("is_error") or result.get("subtype") not in (None, "success"):
         raise RuntimeError(f"Claude Code stopped ({result.get('subtype')}): {str(result.get('result'))[:600]}")

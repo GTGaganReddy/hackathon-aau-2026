@@ -36,10 +36,11 @@
       "name": "clause_text",
       "label": "Clause under review (verbatim)",
       "required_in": ["review"],
+      "waived_if_files": true,
       "sources": ["input", "file", "user"],
       "search_hint": "Klausel Entgelt Preis Kündigung Haftung Schiedsgericht",
-      "question": {"de": "Bitte fügen Sie die Klausel, die ich prüfen soll, wörtlich ein (oder laden Sie den Vertrag hoch).",
-                   "en": "Please paste the clause you want me to check, word for word (or upload the contract)."}
+      "question": {"de": "Bitte laden Sie den Vertrag hoch oder fügen Sie die Klausel, die ich prüfen soll, ein.",
+                   "en": "Please upload the contract, or paste the clause you want me to check."}
     },
     {
       "name": "counterparty",
@@ -134,13 +135,13 @@
       "sections": [
         {"id": "summary", "title": {"de": "Ergebnis", "en": "Result"}, "requires_citation": true,
          "depends_on": ["clause_text", "consumer_status", "contract_date", "contract_type"],
-         "instruction": "Two or three sentences: is the clause likely not binding/void and why. Every sentence cites a source."},
-        {"id": "clause", "title": {"de": "Geprüfte Klausel", "en": "Clause reviewed"}, "requires_citation": false,
+         "instruction": "Two or three sentences: for a pasted clause, is it likely not binding/void and why; for an uploaded contract, how many clauses look problematic and which matter most. Every sentence cites a source."},
+        {"id": "clause", "title": {"de": "Geprüfte Klauseln", "en": "Clauses reviewed"}, "requires_citation": false,
          "depends_on": ["clause_text"],
-         "instruction": "Quote the clause verbatim as given by the user or the file (cite the file page if from a file)."},
+         "instruction": "Quote each reviewed clause verbatim as given by the user or the file (cite the file page if from a file). For an uploaded contract list every clause you flagged, with its page."},
         {"id": "assessment", "title": {"de": "Bewertung", "en": "Assessment"}, "requires_citation": true,
          "depends_on": ["clause_text", "consumer_status", "contract_date", "contract_type"],
-         "instruction": "Compare the clause with the fetched paragraph text. Quote the decisive words of the law."},
+         "instruction": "Compare each flagged clause with the fetched paragraph text, one short paragraph per clause (name the clause and its page first). Quote the decisive words of the law. A clause with no matching verified law is not listed as a problem."},
         {"id": "next_steps", "title": {"de": "Nächste Schritte", "en": "Next steps"}, "requires_citation": false,
          "depends_on": ["consumer_status", "contract_type"],
          "instruction": "Practical steps for a non-lawyer (e.g. object in writing, contact consumer advice). No new legal claims."}

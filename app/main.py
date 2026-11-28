@@ -17,7 +17,7 @@ from dotenv import load_dotenv
 import uuid
 from datetime import datetime
 
-from . import evidence
+from . import evidence, workspace
 from .domain import (apply_result, detect_lang, enrich_blocks, build_prompt, list_domains, load_domain, load_state, merge_parameters, param,
                      parse_payload, prefill_from_profile, ris_citations_to_fetch, save_state)
 from .pdf import render_pdf
@@ -298,29 +298,34 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
     prefs = store.preferences(sid)
     prefill_from_profile(cfg, state, prefs)
     history, files = store.messages(sid), store.files(sid)
+    state["has_files"] = bool(files)  # an uploaded document can stand in for a pasted clause
+    doc_text = workspace.upload_text(store, sid) if files else ""
+    uploads = workspace.upload_evidence(store, sid)  # every uploaded page is in the agent's workspace
+    all_evidence = lambda: evidence.read(DATA, sid) + uploads
+    workspace.build(store, sid, cfg, state, prefs, state.get("draft"))
     retry_note, steps = "", []
     for attempt in range(2):
         run_id = uuid.uuid4().hex
-        system, prompt = build_prompt(cfg, state, mode, message, history, files, prefs, retry_note, lang)
+        system, prompt = build_prompt(cfg, state, mode, message, history, files, prefs, retry_note, lang, doc_text)
         payload = parse_payload(await runner(provider, store, sid, system, prompt, run_id))
         run_evidence = evidence.read(DATA, sid, run_id)
-        steps += [{k: e.get(k) for k in ("type", "query", "hits", "law", "paragraph", "as_of", "file_id", "pages", "question")
+        steps += [{k: e.get(k) for k in ("type", "query", "hits", "law", "paragraph", "as_of", "file_id", "pages", "question", "tool", "target")
                    if e.get(k) is not None} for e in run_evidence]
         asked = next((m["text"] for m in reversed(history) if m["role"] == "assistant"), "")
-        merged = merge_parameters(cfg, state, payload, evidence.read(DATA, sid), message, asked)
-        for law, paragraph, as_of in ris_citations_to_fetch(cfg, state, payload, evidence.read(DATA, sid)):
+        merged = merge_parameters(cfg, state, payload, all_evidence(), message, asked)
+        for law, paragraph, as_of in ris_citations_to_fetch(cfg, state, payload, all_evidence()):
             try:
                 record = evidence.ris_record(await fetch_ris(law, paragraph, as_of))
                 evidence.log(DATA, sid, run_id, {**record, "fetched_by": "engine"})
                 steps.append({"type": "ris", "law": law, "paragraph": paragraph, "as_of": as_of, "fetched_by": "engine"})
             except Exception as exc:  # citation stays unverified and is rejected below
                 merged[1].append(f"Could not fetch {law} § {paragraph} for {as_of}: {exc}")
-        response = apply_result(cfg, state, mode, payload, evidence.read(DATA, sid), message, merged, lang)
+        response = apply_result(cfg, state, mode, payload, all_evidence(), message, merged, lang, doc_text)
         searchable = [m for m in response["missing"] if "file" in (param(cfg, m) or {}).get("sources", [])]
-        searched = any(e.get("type") == "search" for e in run_evidence)
+        searched = any(e.get("type") in {"search", "workspace"} for e in run_evidence)
         if attempt == 0 and searchable and files and not searched:
             retry_note = (f"Required parameters {searchable} are still missing and you did not search. "
-                          "Call search_chunks (and open_file_page) for them now; only ask the user if nothing is found.")
+                          "Look in the uploaded files now (Grep/Read in uploads/, or search_chunks); only ask the user if nothing is found.")
             continue
         break
     # Learning: facts the user stated that the domain marks as profile facts (profile_key) are
@@ -333,6 +338,7 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
                                  f"Learned from a conversation on {datetime.now().date().isoformat()}")
             learned.append(spec["profile_key"])
     response["learned"] = learned
+    response["proposed_parameters"] = {k: v for k, v in state["params"].items() if v.get("proposed")}
     state["mode"] = mode
     save_state(DATA, sid, state)
     response["steps"] = steps

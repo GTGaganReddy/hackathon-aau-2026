@@ -91,8 +91,10 @@ def detect_lang(text: str) -> str:
 
 
 def missing(cfg: dict[str, Any], state: dict[str, Any], mode: str) -> list[str]:
+    has_files = bool(state.get("has_files"))
     return [p["name"] for p in cfg["parameters"]
-            if mode in p.get("required_in", []) and not str(state["params"].get(p["name"], {}).get("value") or "").strip()]
+            if mode in p.get("required_in", []) and not str(state["params"].get(p["name"], {}).get("value") or "").strip()
+            and not (p.get("waived_if_files") and has_files)]  # e.g. no clause needed when a whole contract is uploaded
 
 
 def prefill_from_profile(cfg: dict[str, Any], state: dict[str, Any], preferences: list[dict[str, str]]) -> list[str]:
@@ -161,17 +163,19 @@ def ris_date(cfg: dict[str, Any], state: dict[str, Any]) -> str:
 
 def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message: str,
                  history: list[dict[str, Any]], files: list[dict[str, Any]],
-                 preferences: list[dict[str, str]], retry_note: str = "", lang: str | None = None) -> tuple[str, str]:
+                 preferences: list[dict[str, str]], retry_note: str = "", lang: str | None = None,
+                 doc_text: str = "") -> tuple[str, str]:
     lang = lang or detect_lang(message + " " + " ".join(m["text"] for m in history[-4:] if m["role"] == "user"))
     tpl = template(cfg, mode)
-    rules = candidate_rules(cfg, [message, str(state["params"].get("clause_text", {}).get("value", ""))])
+    rules = candidate_rules(cfg, [message, str(state["params"].get("clause_text", {}).get("value", "")), doc_text])
     system = (
         f"You are a careful assistant for this task: {cfg['title']}. {cfg.get('description', '')}\n"
         "You fill a parameter schema, then write a report from retrieved sources only.\n"
         "Rules:\n"
         "1. Fill parameters only from: the user's messages (source type 'input' or 'user'), the profile ('profile'), "
         "or an uploaded/RAG file page you opened ('file' with file_id and page). Never guess a value.\n"
-        "2. If a required parameter is missing and files exist, call search_chunks and open_file_page first. "
+        "2. If a required parameter is missing and files exist, look in the uploaded files first (workspace: Grep/Read "
+        "on uploads/, or search_chunks and open_file_page). "
         "If it is still missing, call ask_user with ONE question and return that question; do not write sections.\n"
         f"3. Austrian law: only via fetch_ris (laws allowed: {', '.join(cfg.get('laws') or []) or 'none'}), "
         f"with as_of = the {cfg.get('ris_date_parameter') or 'relevant'} date (if the user gives or corrects it in this "
@@ -193,6 +197,17 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "13. In every block, list in 'facts' the parameter names whose values the block uses (e.g. a rent clause "
         "using the price: [\"price\"]; the parties block: [\"parties\", \"counterparty\"]). The app shows them as "
         "provenance tags.\n"
+        "14. WORKSPACE: your working directory is a read-only workspace (read README.md first). uploads/ holds every "
+        "uploaded page as text, skills/ holds playbooks for this domain (read the ones that apply BEFORE analysing), "
+        "domain.json and state.json hold the schema and what is known. Explore with Grep, Glob and Read in as many steps "
+        "as you need; you cannot write or run commands. Cite an uploaded page as {type: file, file_id, page, exact quote}; "
+        "the file_id and page are in the folder and file names.\n"
+        "15. WHOLE-DOCUMENT REVIEW: when the user uploaded a document to review and did not name a clause, review the "
+        "WHOLE document: read all of it, find every clause that may be unlawful, unfair or unclear, and assess each one "
+        "against fetched law. Never ask the user to paste, name or quote a clause that is in an uploaded file.\n"
+        "16. If your analysis shows a fact that matters but is not in the parameter schema (e.g. the notice period), you may "
+        "add it under proposed_parameters with a short 'why' and its source (file page you read, or the user's words). "
+        "It is shown to the user as agent-proposed; it never replaces a schema parameter.\n"
         "12. current_draft is the document the user sees on the right and can download as PDF. When they ask to change, "
         "improve, shorten, translate or rephrase it, return the revised sections (same section ids). To keep a sourced "
         "statement you may reuse its existing cite id from current_draft.citations; new legal statements need new fetched sources.\n"
@@ -202,7 +217,9 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         '"sections": {"<section_id>": [{"type": "paragraph", "text": "...", "cite": ["c1"], "facts": ["price"]}, '
         '{"type": "bullets", "items": ["..."], "cite": ["c1"]}]}, '
         '"citations": [{"id": "c1", "type": "ris", "law": "KSchG", "paragraph": "6", "pinpoint": "Abs. 1 Z 5", '
-        '"quote": "exact words"}, {"id": "c2", "type": "file", "file_id": "...", "page": 2, "quote": "exact words"}]}'
+        '"quote": "exact words"}, {"id": "c2", "type": "file", "file_id": "...", "page": 2, "quote": "exact words"}], '
+        '"proposed_parameters": [{"name": "notice_period", "label": "...", "value": "...", "why": "...", '
+        '"source": {"type": "file", "file_id": "...", "page": 3}}]}'
     )
     prompt = json.dumps({
         "mode": mode,
@@ -425,7 +442,32 @@ def merge_parameters(cfg: dict[str, Any], state: dict[str, Any], payload: dict[s
                 source["type"] = "user"          # answered a question from the agent
                 source["asked"] = asked.strip()[:300]
         state["params"][name] = {"value": value, "source": source}
-    changed = sorted(k for k, v in state["params"].items() if v.get("value") != old_values.get(k))
+    # agent-proposed extra parameters: shown to the user, never used as gates, never replace schema parameters
+    for item in payload.get("proposed_parameters") or []:
+        if not isinstance(item, dict):
+            continue
+        name = re.sub(r"[^a-z0-9_]", "_", str(item.get("name") or "").lower().strip())[:40]
+        value = str(item.get("value") or "").strip()
+        source = item.get("source") if isinstance(item.get("source"), dict) else {"type": "input"}
+        stype = source.get("type", "input")
+        if len(name) < 3 or not value or param(cfg, name) or (name in state["params"] and not state["params"][name].get("proposed")):
+            continue
+        if stype == "file":
+            try:
+                page = int(source.get("page"))
+            except (TypeError, ValueError):
+                page = -1
+            if not any(e.get("type") == "file" and e["file_id"] == source.get("file_id") and page in e.get("pages", [])
+                       and _norm(value) in _norm(e.get("text", "")) for e in evidence):
+                warnings.append(f"Ignored proposed {name}: its value is not on the cited page")
+                continue
+        elif stype not in {"input", "user"}:
+            continue
+        state["params"][name] = {"value": value[:300], "label": str(item.get("label") or name)[:80], "proposed": True,
+                                 "why": str(item.get("why") or "")[:300],
+                                 "source": {k: v for k, v in source.items() if k in {"type", "file_id", "page"}}}
+    changed = sorted(k for k, v in state["params"].items()
+                     if v.get("value") != old_values.get(k) and not v.get("proposed"))
     return changed, warnings
 
 
@@ -451,7 +493,8 @@ def ris_citations_to_fetch(cfg: dict[str, Any], state: dict[str, Any], payload: 
 
 def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload: dict[str, Any],
                  evidence: list[dict[str, Any]], message: str,
-                 merged: tuple[list[str], list[str]] | None = None, lang: str | None = None) -> dict[str, Any]:
+                 merged: tuple[list[str], list[str]] | None = None, lang: str | None = None,
+                 doc_text: str = "") -> dict[str, Any]:
     """Merge one model answer into the session state and build the verified response."""
     lang = lang or detect_lang(message)
     tpl = template(cfg, mode)
@@ -477,7 +520,7 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
     response["rejected_citations"] = rejected
 
     # clause-rule mappings: verified only against fetched RIS text
-    rules = candidate_rules(cfg, [str(state["params"].get("clause_text", {}).get("value", "")), message])
+    rules = candidate_rules(cfg, [str(state["params"].get("clause_text", {}).get("value", "")), message, doc_text])
     checks = []
     for rule in rules:
         ev = [e for e in evidence if e.get("type") == "ris" and e["law"] == rule["law"]
@@ -612,7 +655,8 @@ def fact_entries(cfg: dict[str, Any], names: list[str], params: dict[str, Any]) 
     for name in dict.fromkeys(names):
         item, p = params.get(name) or {}, param(cfg, name) or {}
         if item.get("value"):
-            out.append({"name": name, "label": p.get("label", name), "value": item["value"], "source": item.get("source", {})})
+            out.append({"name": name, "label": p.get("label") or item.get("label") or name, "value": item["value"],
+                        "source": item.get("source", {}), **({"proposed": True} if item.get("proposed") else {})})
     return out
 
 
