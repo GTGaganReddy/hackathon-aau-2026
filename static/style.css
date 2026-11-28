@@ -100,9 +100,9 @@ mark.flag ins{display:block;text-decoration:none;color:#1f6b43;background:#dff1e
 .modal-body textarea:focus{border-color:#92aad9}.modal-body label{font-size:12px;font-weight:600;color:#33445a}
 .modal-body .lawyer-quote{border-left:3px solid #dfb870;background:#fbf8f1;padding:8px 12px;border-radius:3px;white-space:pre-wrap}
 .modal-actions{display:flex;justify-content:flex-end;gap:8px;margin-top:16px}
-.modal-actions button{border-radius:8px;padding:9px 14px;font-size:13px;border:1px solid #dce3eb;background:#fff;color:#425772}
+.modal-actions button{border-radius:8px;padding:10px 18px;font-size:13px;font-weight:600;border:1px solid #dce3eb;background:#fff;color:#33445a}.modal-actions button:not(.primary):hover{background:#f5f7fa}
 .modal-actions button.primary{background:#14233a;border-color:#14233a;color:#fff;font-weight:600}.modal-actions button.primary:hover{background:#203451}
-.modal-actions button:disabled{opacity:.6}
+.modal-actions button:disabled{opacity:.45;cursor:not-allowed}.modal-actions button.arrow::after{content:"  →";white-space:pre}
 .download-row{display:flex;gap:12px;align-items:flex-start;border:1px solid #dbe2eb;border-radius:10px;padding:11px 13px;margin:8px 0;text-decoration:none;color:#14233a;background:#fff}
 .download-row:hover{border-color:#92aad9;background:#f7f9fe}.download-row.primary{border-color:#bfe3cd;background:#f1faf4}.download-row.primary:hover{background:#e6f4eb}
 .download-row .dl-icon{width:28px;height:28px;border-radius:8px;background:#14233a;color:#fff;display:grid;place-items:center;font-weight:700;flex:none}
@@ -110,6 +110,24 @@ mark.flag ins{display:block;text-decoration:none;color:#1f6b43;background:#dff1e
 .download-row strong{font-size:13.5px}.download-row small{font-size:12px;color:#5b6b7f;line-height:1.45}
 .notary-choice{background:#f7f9fc;border:1px solid #e3e8ef;border-radius:10px;padding:12px 14px;margin:4px 0 12px}
 .notary-q{margin:0 0 8px!important;font-weight:600;color:#14233a}.notary-hint{display:block;margin-top:8px;color:#7a8a9d;font-size:11.5px}
-.seg-choice{display:inline-flex;border:1px solid #dbe2eb;border-radius:8px;overflow:hidden;background:#fff}
-.seg-choice button{border:0;background:#fff;padding:7px 20px;font-size:13px;color:#425772}.seg-choice button+button{border-left:1px solid #dbe2eb}
-.seg-choice button.on{background:#14233a;color:#fff;font-weight:600}.seg-choice button:focus-visible{outline:2px solid #dfb870;outline-offset:-2px}
+.seg-choice{display:inline-flex;gap:2px;border:1px solid #dbe2eb;border-radius:8px;background:#f3f5f9;padding:3px;flex-shrink:0}
+.seg-choice button{border:0;background:transparent;border-radius:6px;padding:6px 14px;font-size:13px;color:#425772}.seg-choice button:hover{color:#14233a}
+.seg-choice button.on{background:#fff;color:#14233a;font-weight:700;box-shadow:0 0 0 1px #c9d3e0,0 1px 2px #14233a14}.seg-choice button:focus-visible{outline:2px solid #dfb870;outline-offset:-2px}
+/* lawyer dialog: close button, two-column request layout */
+.modal{position:relative}.modal-close{position:absolute;top:12px;right:12px;width:32px;height:32px;border:0;border-radius:8px;background:none;color:#8a97a8;font-size:24px;line-height:1;z-index:1}.modal-close:hover{background:#f2f5fa;color:#14233a}.modal-close:focus-visible{outline:2px solid #92aad9}
+.modal.split{width:min(820px,100%);padding:0;display:grid;grid-template-columns:290px 1fr;overflow:hidden;max-height:calc(100vh - 32px)}
+.modal.split .modal-main{padding:34px 34px 26px;overflow:auto}.modal.split .modal-seal{display:none}
+.modal.split h2{font-size:28px;font-weight:600;line-height:1.2;margin:0 28px 14px 0}
+.modal.split .modal-body{font-size:14px;color:#5b6676;line-height:1.6}.modal.split .modal-body>p{margin:0 0 18px}
+.modal.split .notary-choice{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:16px 18px;margin:0 0 14px}
+.modal.split .notary-q{margin:0 0 3px!important;font-size:14px}.modal.split .notary-hint{margin-top:0;font-size:12px;line-height:1.45}
+.modal.split .modal-actions{border-top:1px solid #e8ecf1;margin-top:20px;padding-top:20px;gap:10px}
+.modal-aside{background:linear-gradient(165deg,#1d2638,#111826);color:#fff;padding:30px 26px}
+.aside-icon{width:48px;height:48px;border-radius:11px;background:#232d40;border:1px solid #38445c;color:#f0c75e;display:grid;place-items:center;font-size:27px;margin-bottom:22px}
+.aside-pill{display:inline-flex;align-items:center;gap:7px;border:1px solid #6b5a22;background:#2f2b1c;color:#f0c75e;border-radius:20px;padding:3px 11px;font-size:11px;font-weight:700;letter-spacing:.6px;text-transform:uppercase}.aside-pill::before{content:"";width:6px;height:6px;border-radius:50%;background:#c9a64a}
+.aside-title{font-size:17px;font-weight:650;line-height:1.35;margin:14px 0 10px}
+.aside-desc{font-size:12.5px;color:#a9b3c2;line-height:1.6;margin:0}
+.aside-rule{border:0;border-top:1px solid #2e384b;margin:26px 0 18px}
+.aside-list{list-style:none;padding:0;margin:0;display:grid;gap:13px}.aside-list li{position:relative;padding-left:26px;font-size:12.5px;color:#dbe1ea;line-height:1.45}
+.aside-list li::before{content:"";position:absolute;left:3px;top:2px;width:5px;height:10px;border:solid #f0c75e;border-width:0 2px 2px 0;transform:rotate(45deg)}
+@media(max-width:700px){.modal.split{grid-template-columns:1fr}.modal-aside{padding:18px 22px;display:flex;align-items:center;gap:12px;flex-wrap:wrap}.modal-aside .aside-icon{width:38px;height:38px;font-size:18px;margin:0}.modal-aside .aside-title{margin:0;font-size:15px}.aside-desc,.aside-rule,.aside-list{display:none}.modal.split .modal-main{padding:24px 22px 20px}.modal.split h2{font-size:22px}.modal.split .notary-choice{flex-wrap:wrap}.modal.split .modal-close{color:#c3cbd8}.modal.split .modal-close:hover{background:#ffffff1a;color:#fff}}

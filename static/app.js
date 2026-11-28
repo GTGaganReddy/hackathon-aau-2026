@@ -906,7 +906,12 @@ $('open-sources').onclick = () => {
 };
 // ---- "Do you want a real lawyer to look at it?": request, status in the header, verified PDF when approved
 function closeLawyerModal() { $('lawyer-modal').classList.add('hidden'); }
-function lawyerModal(title, body, actions) {
+function lawyerModal(title, body, actions, aside = null) {
+  // aside: optional dark left panel (two-column layout, used by the request dialog)
+  $('lawyer-modal-box').classList.toggle('split', !!aside);
+  $('lawyer-modal-aside').classList.toggle('hidden', !aside);
+  $('lawyer-modal-aside').replaceChildren(...(aside || []));
+  $('lawyer-modal-close').setAttribute('aria-label', tr('Schließen', 'Close'));
   $('lawyer-modal-title').textContent = title;
   $('lawyer-modal-body').replaceChildren(...body);
   $('lawyer-modal-actions').replaceChildren(...actions.map(([label, cls, fn]) => {
@@ -951,7 +956,8 @@ function askLawyer() {
     };
     yesNo.appendChild(b);
   }
-  choice.append(question, yesNo, hint);
+  const choiceText = h('div', 'notary-text'); choiceText.append(question, hint);
+  choice.append(choiceText, yesNo);
   const send = async (btn) => {
     if (notary === null) return;
     btn.disabled = true;
@@ -967,7 +973,8 @@ function askLawyer() {
     h('p', '', tr('Ein Anwalt prüft die Bewertung, die markierten Klauseln und Ihre Änderungen. Wenn alles stimmt, erhalten Sie ein geprüftes Dokument mit Name und Datum.',
       'A lawyer checks the review, the flagged clauses and any changes you made. If it holds up, you get a verified document with their name and the date.')),
     choice, message,
-  ], [[tr('Nicht jetzt', 'Not now'), '', closeLawyerModal], [tr('An einen Anwalt senden', 'Send to a lawyer'), 'primary', e => send(e.currentTarget)]]);
+  ], [[tr('Nicht jetzt', 'Not now'), '', closeLawyerModal], [tr('An einen Anwalt senden', 'Send to a lawyer'), 'primary arrow', e => send(e.currentTarget)]],
+  lawyerAside());
   $('lawyer-modal-actions').querySelector('.primary').disabled = true;  // enabled once the notary question is answered
   setTimeout(() => yesNo.querySelector('button').focus(), 30);
 }
@@ -990,6 +997,17 @@ function showVerified(c) {
   ];
   if (c.lawyer_note) body.push(h('div', 'lawyer-quote', c.lawyer_note));
   lawyerModal(tr('Ihr Vertrag ist geprüft', 'Your contract is verified'), body, [[tr('Schließen', 'Close'), '', closeLawyerModal]]);
+}
+function lawyerAside() {  // left panel of the request dialog: only claims this app actually delivers
+  const list = h('ul', 'aside-list');
+  for (const item of [tr('Jede markierte Klausel bestätigt oder abgelehnt', 'Every flagged clause approved or rejected'),
+    tr('Formulierungen geprüft und angepasst', 'Suggested wording checked and edited'),
+    tr('Fertiger Vertrag und Anwaltsbericht als PDF', 'Final contract and lawyer\'s report as PDF')]) list.appendChild(h('li', '', item));
+  return [h('div', 'aside-icon', '⚖'), h('span', 'aside-pill', tr('Anwaltsprüfung', 'Lawyer review')),
+    h('h3', 'aside-title', tr('Ein Mensch prüft mit', 'Human legal counsel in the loop')),
+    h('p', 'aside-desc', tr('Die KI findet die Risiken, ein Anwalt prüft sie nach österreichischem Recht, bevor etwas freigegeben wird.',
+      'The AI finds the risks; a lawyer checks them against Austrian law before anything is signed off.')),
+    h('hr', 'aside-rule'), list];
 }
 function lawyerInfo() {
   const c = state.lawyer;
@@ -1031,6 +1049,7 @@ function watchLawyer() {  // poll only while a lawyer has the case
 }
 $('ask-lawyer').onclick = lawyerInfo;
 $('lawyer-modal').onclick = e => { if (e.target === $('lawyer-modal')) closeLawyerModal(); };
+$('lawyer-modal-close').onclick = closeLawyerModal;
 document.addEventListener('keydown', e => { if (e.key === 'Escape' && !$('lawyer-modal').classList.contains('hidden')) closeLawyerModal(); });
 $('open-findings').onclick = () => {  // toggles between the report and the highlighted contract
   const d = state.lastDraft; if (!d) return;
