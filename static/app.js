@@ -713,7 +713,7 @@ function renderDrawer() {
         card.appendChild(open); libList.appendChild(card);
       }
     }).catch(() => {});
-    const libLabel = h('label', 'button-secondary', state.lang === 'de' ? '＋ Zur Bibliothek hinzufügen' : '＋ Add to library');
+    const libLabel = h('label', 'button-secondary library-add', state.lang === 'de' ? '＋ Zur Bibliothek hinzufügen' : '＋ Add to library');
     const libInput = h('input'); libInput.type = 'file'; libInput.accept = '.pdf,.docx,.txt,.md'; libInput.hidden = true; libLabel.appendChild(libInput);
     libInput.onchange = async () => {
       const file = libInput.files[0]; if (!file) return;
