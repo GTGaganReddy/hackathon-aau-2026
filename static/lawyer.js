@@ -16,8 +16,9 @@ function when(iso) { try { return new Date(iso).toLocaleString('en-GB', { dateSt
 function pill(status) { return h('span', `pill ${status}`, STATUS[status] || status); }
 const stripMarks = t => String(t || '').replace(/\s*\[\d+\]/g, '');
 const isOpen = c => ['waiting', 'in_review'].includes(c?.status);
-const findings = () => state.current?.snapshot.findings || [];
-const cites = () => state.current?.snapshot.citations || [];
+const findings = () => [...(state.current?.snapshot.findings || []), ...(state.current?.draft_review?.findings || [])];
+const cites = () => [...(state.current?.snapshot.citations || []), ...(state.current?.draft_review?.citations || [])];
+const drafted = () => !(state.current?.files || []).length;
 const flagName = f => `${f.clause ? 'Clause ' + f.clause + ' · ' : ''}${f.title || ''}`;
 
 // ---------------------------------------------------------------- cases
@@ -44,14 +45,18 @@ function renderList() {
 async function openCase(id) {
   let c;
   try { c = await api(`/api/lawyer/cases/${id}`); } catch (e) { $('stage').replaceChildren(h('div', 'welcome', e.message)); return; }
+  const uploaded = (c.files || []).length > 0;
+  // a contract the AI drafted from the customer's details has no uploaded original: open on the draft itself
   state.current = c; state.open = null; state.focus = null; state.contract = null; state.view = 'contract';
   state.notes = {};
   for (const [n, v] of Object.entries((isOpen(c) ? c.work : (c.lawyer || {}).finding_notes) || {})) state.notes[n] = { ...v };
   $('doc-title').textContent = c.snapshot.title || 'Contract review';
-  $('chat-title').textContent = (c.files || []).map(f => f.filename).join(', ') || 'This case';
+  $('chat-title').textContent = uploaded ? (c.files || []).map(f => f.filename).join(', ') : (c.snapshot.title || 'This case');
   $('doc-meta').replaceChildren(pill(c.status), ...(c.notary ? [h('span', 'pill notary', 'Notary requested')] : []), h('span', '', `Received ${when(c.created_at)}`));
   $('doc-actions').classList.remove('hidden');
-  $('pdf-link').classList.toggle('hidden', c.status !== 'approved'); $('pdf-link').href = `/api/lawyer/cases/${c.id}/verified.pdf`;
+  $('view-contract').textContent = uploaded ? 'Contract & flags' : 'Draft & flags';
+  renderCheckButton();
+  $('pdf-link').classList.toggle('hidden', c.status !== 'approved'); $('pdf-link').href = `/api/lawyer/cases/${c.id}/contract.pdf`;
   $('chat-input').disabled = false; $('send').disabled = false;
   renderChat(); renderFocus();
   await loadContract();
@@ -62,6 +67,7 @@ async function openCase(id) {
 // ---------------------------------------------------------------- document
 async function loadContract() {
   const c = state.current; state.contract = [];
+  if (!(c.files || []).length) { state.contract = [{ file_id: 'draft', filename: 'AI-drafted contract', pages: c.draft_pages || [], drafted: true }]; return; }
   for (const f of c.files || []) {
     try { state.contract.push(await api(`/api/lawyer/cases/${c.id}/files/${f.id}/text`)); } catch (e) { state.contract.push({ file_id: f.id, filename: f.filename, error: e.message, pages: [] }); }
   }
@@ -85,7 +91,9 @@ function renderProgress() {
 }
 function renderDoc() {
   renderProgress();
-  $('view-contract').classList.toggle('on', state.view === 'contract'); $('view-report').classList.toggle('on', state.view === 'report');
+  for (const [id, view] of [['view-contract', 'contract'], ['view-report', 'report']]) {
+    $(id).classList.toggle('on', state.view === view); $(id).setAttribute('aria-selected', String(state.view === view));
+  }
   const stage = $('stage'), scroll = stage.scrollTop; stage.replaceChildren();
   const paper = h('article', 'paper'); stage.appendChild(paper);
   const c = state.current;
@@ -93,11 +101,14 @@ function renderDoc() {
   req.appendChild(h('div', '', c.customer_note || 'No message.'));
   if (c.notary) req.appendChild(h('div', 'notary', '⚖ The customer also needs a notary (e.g. certification or a notarial deed).'));
   paper.appendChild(req);
-  if (state.view === 'report') { paper.appendChild(renderReport()); stage.scrollTop = 0; return; }
+  if (state.view === 'report') { paper.appendChild(drafted() ? renderDraftReport() : renderReport()); stage.scrollTop = 0; return; }
+  if (drafted()) paper.appendChild(checkBox());
   for (const doc of state.contract || []) {
     if (doc.error) { paper.appendChild(h('p', 'error', doc.error)); continue; }
+    let section = null;
     for (const p of doc.pages || []) {
-      paper.appendChild(h('div', 'page-no', `${doc.filename || 'Contract'} · page ${p.page}`));
+      if (doc.drafted) { if (p.heading && p.heading !== section) { section = p.heading; paper.appendChild(h('h3', 'draft-h', p.heading)); } }
+      else paper.appendChild(h('div', 'page-no', `${doc.filename || 'Contract'} · page ${p.page}`));
       const body = h('div', 'contract'); const chars = Array.from(p.text || ''); let pos = 0;
       for (const f of findings().filter(x => x.file_id === doc.file_id && x.page === p.page).sort((a, b) => a.start - b.start)) {
         if (f.start < pos) continue;
@@ -174,6 +185,72 @@ function saveWork() {
     catch (e) { addSystem(`Could not save: ${e.message}`); }
   }, 400);
 }
+function renderCheckButton() {
+  const b = $('check-draft'), c = state.current;
+  b.classList.toggle('hidden', !(c && drafted() && isOpen(c)));
+  b.textContent = c?.draft_review ? 'Check again' : 'Check this draft';
+}
+function checkBox() {
+  const c = state.current, r = c.draft_review, box = h('div', `check-box${r ? ' done' : ''}`);
+  if (!r) {
+    box.append(h('span', '', 'The AI wrote this contract from the answers the customer gave. Let the AI check it like a review: it reads the draft, checks the law in RIS and flags what you should look at.'));
+    if (isOpen(c)) { const b = h('button', 'btn approve', 'Check this draft'); b.type = 'button'; b.onclick = checkDraft; box.appendChild(b); }
+  } else {
+    const n = (r.findings || []).length, sc = r.support_check || {};
+    let text = `AI check ${when(r.ran_at)}: ${n} flag${n === 1 ? '' : 's'}.`;
+    if (r.dropped) text += ` ${r.dropped} dropped (wording or source could not be verified).`;
+    if (sc.partial) text += ` ${sc.partial} only partly supported.`;
+    if (sc.error) text += ` Source check did not run: ${sc.error}`;
+    box.append(h('span', '', text + (r.reply ? ` ${r.reply}` : '')));
+  }
+  return box;
+}
+async function checkDraft() {
+  const c = state.current; if (!c || state.busy) return;
+  state.busy = true; const b = $('check-draft'); b.disabled = true; b.textContent = 'Checking… (1–3 min)';
+  document.querySelectorAll('.check-box .btn').forEach(x => { x.disabled = true; x.textContent = 'Checking… (1–3 min)'; });
+  addSystem('Checking the draft: reading it, fetching the law from RIS, then testing every flag against its source…');
+  try {
+    const fresh = await api(`/api/lawyer/cases/${c.id}/check-draft`, json({}));
+    if (state.current?.id === c.id) {
+      state.current = fresh; await loadContract(); state.view = 'contract'; renderDoc(); renderCheckButton();
+      const n = (fresh.draft_review?.findings || []).length;
+      addSystem(`Draft checked: ${n} flag${n === 1 ? '' : 's'}. Click a highlight to approve, reject or edit it.`);
+    }
+  } catch (e) { addSystem(`The check failed: ${e.message}`); renderDoc(); }
+  finally { state.busy = false; b.disabled = false; renderCheckButton(); }
+}
+const SOURCE = { input: 'customer said', user: 'customer answered', profile: 'from profile', file: 'from file' };
+function renderDraftReport() {
+  const c = state.current, r = c.draft_report || { facts: [], placeholders: [], backed: [], unbacked: [] };
+  const box = h('div', 'report');
+  box.appendChild(checkBox());
+  const head = (title, note) => { const x = h('div', 'rep-h', title); if (note) x.appendChild(h('span', '', note)); return x; };
+  box.appendChild(head('Still open in the text', r.placeholders.length ? `${r.placeholders.length} placeholder${r.placeholders.length === 1 ? '' : 's'}: not signable yet` : 'none: no blanks left'));
+  for (const p of r.placeholders) {
+    const row = h('div', 'rep-row'); const k = h('div', 'k', p.heading || `Page ${p.page}`);
+    const v = h('div'); v.append(h('code', '', p.token), ' ', h('span', 'ctx', p.context)); row.append(k, v); box.appendChild(row);
+  }
+  box.appendChild(head('Facts the draft was built from', `${r.facts.length}`));
+  if (!r.facts.length) box.appendChild(h('p', '', 'The draft names no facts from the customer.'));
+  for (const f of r.facts) {
+    const row = h('div', 'rep-row'); const v = h('div');
+    v.append(h('div', '', String(f.value)), h('div', 'src', `${SOURCE[(f.source || {}).type] || 'source unknown'}${(f.source || {}).said ? ': “' + f.source.said + '”' : ''}${f.used_in?.length ? ' · used in ' + f.used_in.join(', ') : ''}`));
+    row.append(h('div', 'k', f.label || f.name), v); box.appendChild(row);
+  }
+  box.appendChild(head('Legal basis', `${r.backed.length} clause${r.backed.length === 1 ? '' : 's'} cite the law · ${r.unbacked.length} without a legal source`));
+  for (const x of r.backed) {
+    const row = h('div', 'rep-row'); const v = h('div'); v.append(h('div', '', x.text));
+    const laws = h('div', 'src rep-law'); laws.textContent = x.laws.join(' · '); v.appendChild(laws);
+    row.append(h('div', 'k', x.heading || `Page ${x.page}`), v); box.appendChild(row);
+  }
+  if (r.unbacked.length) {
+    const d = h('details'); d.appendChild(h('summary', '', `Show the ${r.unbacked.length} clauses without a legal source (read these closely)`));
+    for (const x of r.unbacked) { const row = h('div', 'rep-row'); row.append(h('div', 'k', x.heading || `Page ${x.page}`), h('div', '', x.text)); d.appendChild(row); }
+    box.appendChild(d);
+  }
+  return box;
+}
 function renderReport() {
   const r = h('div', 'report');
   for (const b of state.current.snapshot.blocks || []) {
@@ -246,7 +323,12 @@ function renderDecision() {
     $('lawyer-note').value = ''; $('decision-error').classList.add('hidden');
   } else {
     const d = $('decided'); d.replaceChildren(h('span', '', `${STATUS[c.status]} by ${c.lawyer.name} on ${when(c.lawyer.decided_at)}.${c.lawyer.note ? ' “' + c.lawyer.note + '”' : ''}`));
-    if (c.status === 'approved') { const a = h('a', 'btn approve', 'Open the verified PDF ↗'); a.href = `/api/lawyer/cases/${c.id}/verified.pdf`; a.target = '_blank'; d.appendChild(a); }
+    if (c.status === 'approved') {
+      const links = h('span', 'actions');
+      const fin = h('a', 'btn approve', 'Final contract ↗'); fin.href = `/api/lawyer/cases/${c.id}/contract.pdf`; fin.target = '_blank';
+      const rep = h('a', 'btn', 'Lawyer\u2019s report ↗'); rep.href = `/api/lawyer/cases/${c.id}/verified.pdf`; rep.target = '_blank';
+      links.append(fin, ' ', rep); d.appendChild(links);
+    }
   }
 }
 async function decide(decision) {
@@ -255,6 +337,17 @@ async function decide(decision) {
   err.classList.add('hidden');
   if (!name) { err.textContent = 'Enter your name: it goes on the verified document.'; err.classList.remove('hidden'); $('lawyer-name').focus(); return; }
   if (decision === 'changes_requested' && !note) { err.textContent = 'Tell the customer what should change.'; err.classList.remove('hidden'); $('lawyer-note').focus(); return; }
+  if (decision === 'approved') {
+    // a flag the lawyer confirmed but did not reword stays as it is in the final contract: say so once before signing
+    const unchanged = findings().filter(f => flagState(f).verdict === 'agree' && !finalText(f));
+    const key = unchanged.map(f => f.n).join(',');
+    if (unchanged.length && state.warnedFor !== key) {
+      state.warnedFor = key;
+      err.textContent = `${unchanged.length} flag${unchanged.length === 1 ? '' : 's'} you approved (${unchanged.map(f => f.n).join(', ')}) still ${unchanged.length === 1 ? 'has' : 'have'} the original wording, so the final contract will contain ${unchanged.length === 1 ? 'it' : 'them'} unchanged. Edit the wording, or click Approve & sign again to sign as it is.`;
+      err.classList.remove('hidden');
+      return;
+    }
+  }
   try { localStorage.setItem('counsel-name', name); } catch {}
   for (const id of ['btn-approve', 'btn-changes']) $(id).disabled = true;
   try {
@@ -270,6 +363,7 @@ $('btn-changes').onclick = () => decide('changes_requested');
 $('send').onclick = sendChat;
 $('chat-input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); sendChat(); } };
 $('view-contract').onclick = () => { state.view = 'contract'; renderDoc(); };
+$('check-draft').onclick = checkDraft;
 $('view-report').onclick = () => { state.view = 'report'; renderDoc(); };
 $('tab-open').onclick = () => { state.tab = 'open'; $('tab-open').classList.add('active'); $('tab-done').classList.remove('active'); renderList(); };
 $('tab-done').onclick = () => { state.tab = 'done'; $('tab-done').classList.add('active'); $('tab-open').classList.remove('active'); renderList(); };

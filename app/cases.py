@@ -85,9 +85,185 @@ def open_case(root: Path, case_id: str) -> dict[str, Any]:
     return case
 
 
+def all_findings(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """Flags from the customer's review plus flags from the lawyer's AI check of a drafted contract."""
+    return list(case["snapshot"].get("findings") or []) + list((case.get("draft_review") or {}).get("findings") or [])
+
+
+def all_citations(case: dict[str, Any]) -> list[dict[str, Any]]:
+    return list(case["snapshot"].get("citations") or []) + list((case.get("draft_review") or {}).get("citations") or [])
+
+
+def _strip_marks(text: Any) -> str:
+    return re.sub(r"\s*\[\d+\]", "", str(text or "")).strip()
+
+
+def draft_pages(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """An AI-drafted contract (no upload) as pages: one page per paragraph or list, so flags, highlights,
+    edits and the approved version work exactly as for an uploaded contract (file_id "draft")."""
+    if case.get("files"):
+        return []
+    pages, heading = [], ""
+    for b in case["snapshot"].get("blocks") or []:
+        t = b.get("type")
+        if t == "heading":
+            heading = str(b.get("text") or "")
+            continue
+        if t in {"callout", "page_break", "stamp"}:
+            continue
+        if t == "bullets":
+            text = "\n".join("• " + _strip_marks(i.get("text") if isinstance(i, dict) else i) for i in b.get("items") or [])
+        else:
+            text = _strip_marks(b.get("text"))
+        if text:
+            pages.append({"page": len(pages) + 1, "heading": heading, "type": t, "text": text,
+                          "cites": b.get("cites") or [], "facts": b.get("facts") or []})
+    return pages
+
+
+def draft_contract(case: dict[str, Any]) -> list[dict[str, Any]]:
+    pages = draft_pages(case)
+    return [{"file_id": "draft", "filename": "AI-drafted contract", "pages": pages}] if pages else []
+
+
+PLACEHOLDER = re.compile(r"\[[^\[\]\n]{1,80}\]|_{4,}|\.{5,}")
+
+
+def draft_report(case: dict[str, Any]) -> dict[str, Any]:
+    """Facts used, open placeholders, legal basis per clause. Computed from the draft itself: no AI call."""
+    cites = case["snapshot"].get("citations") or []
+    facts: dict[str, dict[str, Any]] = {}
+    placeholders, backed, unbacked = [], [], []
+    for p in draft_pages(case):
+        for f in p["facts"]:
+            entry = facts.setdefault(f["name"], {**{k: f.get(k) for k in ("name", "label", "value", "source")}, "used_in": []})
+            if p["heading"] and p["heading"] not in entry["used_in"]:
+                entry["used_in"].append(p["heading"])
+        for m in PLACEHOLDER.finditer(p["text"]):
+            a, b = max(0, m.start() - 50), min(len(p["text"]), m.end() + 50)
+            placeholders.append({"page": p["page"], "heading": p["heading"], "token": m.group(),
+                                 "context": ("…" if a else "") + p["text"][a:b].replace("\n", " ") + ("…" if b < len(p["text"]) else "")})
+        laws = [cites[n - 1].get("label") for n in p["cites"] if isinstance(n, int) and 0 < n <= len(cites)]
+        line = {"page": p["page"], "heading": p["heading"], "text": p["text"][:160]}
+        (backed if laws else unbacked).append({**line, "laws": laws} if laws else line)
+    return {"facts": list(facts.values()), "placeholders": placeholders, "backed": backed, "unbacked": unbacked,
+            "pages": len(draft_pages(case)),
+            "check": {k: v for k, v in (case.get("draft_review") or {}).items() if k != "findings" and k != "citations"}}
+
+
+DRAFT_REVIEW_SYSTEM = (
+    "You check a contract that an AI drafted for a private customer, before a lawyer signs it off. Your working "
+    "directory is a read-only workspace: read README.md, then the skills and knowledge that fit. The draft is in "
+    "uploads/draft__ai-drafted-contract/: one page-NNN.txt per paragraph (OUTLINE.md says which section each page is). "
+    "Find the clauses a careful lawyer would want to look at: clauses that the allowed laws make void, restrict or "
+    "require (for example rent and term rules if a tenancy law applies), one-sided terms, and terms that conflict "
+    "with each other. Check the law only via fetch_ris for {date}; never from memory. Return ONLY JSON: "
+    '{{"reply": "two sentences for the lawyer", "citations": [{{"id": "c1", "type": "ris", "law": "...", "paragraph": "...", '
+    '"pinpoint": "...", "quote": "exact words"}}], "findings": [{{"clause": "3.2", "title": "short", "file_id": "draft", '
+    '"page": <page number>, "quote": "the exact words from that page that are the problem", "issue": "one or two plain '
+    'sentences", "cite": ["c1"]}}]}}. Every finding needs exact wording from its page and a law citation with an exact '
+    "quote; findings without both are dropped. Quote conditions the law sets (e.g. exceptions) so the claim is fully "
+    "backed. No finding is better than a guessed one."
+)
+
+
+def draft_review_prompt(case: dict[str, Any], as_of: str, lang: str) -> tuple[str, str]:
+    return DRAFT_REVIEW_SYSTEM.format(date=as_of), json.dumps({
+        "task": "Check this AI-drafted contract for the lawyer.", "language": "German" if lang == "de" else "English",
+        "contract_title": case["snapshot"].get("title"), "law_date": as_of,
+        "customer_note": case.get("customer_note"),
+        "pages": [{"page": p["page"], "section": p["heading"]} for p in draft_pages(case)],
+    }, ensure_ascii=False)
+
+
+def write_draft_to_workspace(case: dict[str, Any], root: Path) -> None:
+    """Put the draft's pages into the agent's workspace like an upload."""
+    folder = root / "uploads" / "draft__ai-drafted-contract"
+    folder.mkdir(parents=True, exist_ok=True)
+    outline = ["# AI-drafted contract: pages and sections", ""]
+    for p in draft_pages(case):
+        (folder / f"page-{p['page']:03d}.txt").write_text(p["text"], encoding="utf-8")
+        outline.append(f"- page {p['page']}: {p['heading']}")
+    (folder / "OUTLINE.md").write_text("\n".join(outline) + "\n", encoding="utf-8")
+    index = root / "uploads" / "INDEX.md"
+    text = index.read_text(encoding="utf-8").replace("| (none) | | |\n", "") if index.is_file() else "# Uploaded files\n"
+    index.write_text(text + f"| draft | AI-drafted contract (see OUTLINE.md) | {len(draft_pages(case))} |\n", encoding="utf-8")
+
+
+def draft_evidence(case: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"type": "file", "file_id": "draft", "filename": "AI-drafted contract", "pages": [p["page"]], "text": p["text"]}
+            for p in draft_pages(case)]
+
+
+def draft_flags(case: dict[str, Any], raw: list[Any], verified: dict[str, dict[str, Any]]) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """Keep a flag only if its wording is verbatim on that draft page and it cites a verified law quote."""
+    from .domain import _norm, locate
+    pages = {p["page"]: p["text"] for p in draft_pages(case)}
+    start_n = len(case["snapshot"].get("findings") or [])
+    kept, dropped = [], []
+    for f in raw[:60] if isinstance(raw, list) else []:
+        if not isinstance(f, dict):
+            continue
+        try:
+            page = int(f.get("page"))
+        except (TypeError, ValueError):
+            dropped.append({**f, "reason": "no page"})
+            continue
+        quote = str(f.get("quote") or "")
+        span = locate(pages[page], quote) if page in pages and len(_norm(quote)) >= 8 else None
+        if not span:
+            dropped.append({**f, "reason": "wording not found verbatim on that page"})
+            continue
+        law = [c for c in f.get("cite", []) if c in verified and verified[c]["type"] in {"ris", "web"}
+               and verified[c].get("quote_verified")]
+        if not law:
+            dropped.append({**f, "reason": "no verified law citation"})
+            continue
+        if any(x["page"] == page and x["start"] < span[1] and span[0] < x["end"] for x in kept):
+            continue
+        kept.append({"file_id": "draft", "page": page, "start": span[0], "end": span[1], "quote": pages[page][span[0]:span[1]],
+                     "clause": str(f.get("clause") or "")[:40], "title": str(f.get("title") or "")[:120],
+                     "issue": str(f.get("issue") or "")[:600], "cite": [f"d-{c}" for c in law], "source": "draft_check"})
+    kept.sort(key=lambda x: (x["page"], x["start"]))
+    for i, x in enumerate(kept, start_n + 1):
+        x["n"] = i
+    return kept, dropped
+
+
+def approved_draft_blocks(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """The drafted contract with the lawyer's approved changes, keeping its headings."""
+    notes = (case.get("lawyer") or {}).get("finding_notes") or {}
+    by_page: dict[int, str] = {}
+    for p in draft_pages(case):
+        text, pos, out = p["text"], 0, []
+        for f in sorted((x for x in all_findings(case) if x.get("file_id") == "draft" and x.get("page") == p["page"]),
+                        key=lambda x: x["start"]):
+            new = final_wording(f, notes.get(str(f["n"])) or {})
+            if new is None or f["start"] < pos:
+                continue
+            out += [text[pos:f["start"]], new]
+            pos = f["end"]
+        by_page[p["page"]] = "".join(out) + text[pos:]
+    blocks, page = [], 0
+    for b in case["snapshot"].get("blocks") or []:
+        t = b.get("type")
+        if t == "heading":
+            blocks.append({"type": "heading", "text": b.get("text", "")})
+            continue
+        if t in {"callout", "page_break", "stamp"}:
+            continue
+        page += 1
+        text = by_page.get(page, "")
+        if t == "bullets":
+            blocks.append({"type": "bullets", "items": [ln[2:] if ln.startswith("• ") else ln for ln in text.split("\n") if ln.strip()]})
+        else:
+            blocks.append({"type": "quote" if t == "quote" else "paragraph", "text": text})
+    return blocks
+
+
 def _clean_notes(case: dict[str, Any], finding_notes: dict[str, Any] | None) -> dict[str, dict[str, Any]]:
     """Per flagged clause: verdict (agree = flag approved, disagree = flag rejected), comment, final wording."""
-    findings = {str(f["n"]): f for f in case["snapshot"].get("findings") or []}
+    findings = {str(f["n"]): f for f in all_findings(case)}
     notes = {}
     for n, item in (finding_notes or {}).items():
         if str(n) not in findings or not isinstance(item, dict):
@@ -137,12 +313,12 @@ LAWYER_SYSTEM = (
 
 def lawyer_prompt(case: dict[str, Any], contract_date: str, message: str, focus: int | None) -> tuple[str, str]:
     snap = case["snapshot"]
-    cites = {c["id"]: c for c in snap.get("citations") or []}
+    cites = {c["id"]: c for c in all_citations(case)}
     findings = [{"n": f["n"], "clause": f.get("clause"), "title": f.get("title"), "page": f.get("page"),
                  "file_id": f.get("file_id"), "contract_wording": f.get("quote"), "ai_issue": f.get("issue"),
                  "ai_legal_basis": [cites[c].get("label") for c in f.get("cite", []) if c in cites],
                  "ai_proposed_wording": (f.get("revision") or {}).get("text"),
-                 "lawyer_so_far": (case.get("work") or {}).get(str(f["n"]))} for f in snap.get("findings") or []]
+                 "lawyer_so_far": (case.get("work") or {}).get(str(f["n"]))} for f in all_findings(case)]
     prompt = json.dumps({
         "lawyer_message": message,
         "selected_flag": next((f for f in findings if f["n"] == focus), None) if focus else None,
@@ -170,8 +346,34 @@ def decide(root: Path, case_id: str, decision: str, name: str, note: str,
     case["work"] = notes
     if decision == "approved":
         render_verified(root, case, contract)
+        render_final(root, case, contract)
     save(root, case)
     return case
+
+
+def final_path(root: Path, case_id: str) -> Path:
+    return _dir(root) / f"{case_id}.contract.pdf"
+
+
+def final_filename(case: dict[str, Any]) -> str:
+    base = (case.get("files") or [{}])[0].get("filename") or re.sub(r"^(Contract draft|Vertragsentwurf):\s*", "",
+                                                                 str(case["snapshot"].get("title") or "contract"))
+    base = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", base)
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base)[:80].strip("_") + "_final.pdf"
+
+
+def render_final(root: Path, case: dict[str, Any], contract: list[dict[str, Any]] | None = None) -> Path:
+    """The contract itself, with the approved changes, ready to use: no stamp, notes, report or sources."""
+    if draft_pages(case):
+        title = re.sub(r"^(Contract draft|Vertragsentwurf):\s*", "", str(case["snapshot"].get("title") or ""))
+        blocks = approved_draft_blocks(case)
+    else:
+        title, blocks = "", approved_contract(case, contract or [])  # an uploaded contract carries its own title
+    if not blocks:
+        raise ValueError("There is no contract text to put in the final document")
+    path = final_path(root, case["id"])
+    render_pdf(path, title[:180], blocks, [], lang="de" if case.get("lang") == "de" else "en", plain=True)
+    return path
 
 
 def verified_path(root: Path, case_id: str) -> Path:
@@ -191,7 +393,7 @@ def final_wording(f: dict[str, Any], note: dict[str, Any]) -> str | None:
 def approved_contract(case: dict[str, Any], contract: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """The contract text with the approved changes applied, as PDF blocks."""
     notes = (case.get("lawyer") or {}).get("finding_notes") or {}
-    findings = case["snapshot"].get("findings") or []
+    findings = all_findings(case)
     blocks: list[dict[str, Any]] = []
     for doc in contract:
         for page in doc.get("pages", []):
@@ -224,7 +426,7 @@ def render_verified(root: Path, case: dict[str, Any], contract: list[dict[str, A
     if lawyer["note"]:
         blocks.append({"type": "paragraph", "text": lawyer["note"]})
     commented, silent = [], []
-    for f in snap.get("findings") or []:
+    for f in all_findings(case):
         n = lawyer["finding_notes"].get(str(f["n"])) or {}
         name = f"{f['n']}. {('Klausel ' if de else 'Clause ') + f['clause'] + ' – ' if f.get('clause') else ''}{f.get('title', '')}"
         if not (n.get("verdict") or n.get("note")):
@@ -243,7 +445,11 @@ def render_verified(root: Path, case: dict[str, Any], contract: list[dict[str, A
         blocks.append({"type": "paragraph", "text": (
             f"Die übrigen markierten Klauseln ({', '.join(silent)}) wurden ohne gesonderte Anmerkung geprüft."
             if de else f"The other flagged clauses ({', '.join(silent)}) were reviewed without a separate comment.")})
-    blocks += [b for b in snap.get("blocks") or [] if b.get("type") != "callout"]  # the AI disclaimer is replaced below
+    if draft_pages(case):  # an AI-drafted contract: the verified document is the draft with the approved changes
+        blocks.append({"type": "heading", "text": "Vertrag in der freigegebenen Fassung" if de else "Contract as approved"})
+        blocks += approved_draft_blocks(case)
+    else:
+        blocks += [b for b in snap.get("blocks") or [] if b.get("type") != "callout"]  # the AI disclaimer is replaced below
     if contract:
         blocks.append({"type": "page_break"})
         blocks.append({"type": "heading", "text": "Vertrag in der freigegebenen Fassung" if de else "Contract as approved"})
@@ -260,7 +466,7 @@ def render_verified(root: Path, case: dict[str, Any], contract: list[dict[str, A
         title = title[:180].rsplit(" ", 1)[0] + " …"
     labels = ({"eyebrow": "ANWALTLICH GEPRÜFT", "footer": f"Clause Studio · geprüft von {lawyer['name']}"}
               if de else {"eyebrow": "VERIFIED BY A LAWYER", "footer": f"Clause Studio · verified by {lawyer['name']}"})
-    render_pdf(path, title, blocks, snap.get("citations") or [], lang="de" if de else "en", labels_override=labels)
+    render_pdf(path, title, blocks, all_citations(case), lang="de" if de else "en", labels_override=labels)
     return path
 
 
@@ -269,8 +475,9 @@ def summary(case: dict[str, Any]) -> dict[str, Any]:
     lawyer = case.get("lawyer") or {}
     return {"id": case["id"], "sid": case["sid"], "status": case["status"], "created_at": case["created_at"],
             "updated_at": case.get("updated_at"), "title": (case.get("snapshot") or {}).get("title"),
-            "findings": len((case.get("snapshot") or {}).get("findings") or []),
+            "findings": len(all_findings(case)), "drafted": not case.get("files"),
             "customer_note": case.get("customer_note"), "notary": bool(case.get("notary")),
             "checked": len(case.get("work") or {}),
             "lawyer_name": lawyer.get("name"), "lawyer_note": lawyer.get("note"), "decided_at": lawyer.get("decided_at"),
-            "verified_pdf": case["status"] == "approved"}
+            "verified_pdf": case["status"] == "approved", "final_pdf": case["status"] == "approved",
+            "final_filename": final_filename(case)}
