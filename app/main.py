@@ -277,6 +277,13 @@ class LawyerChat(BaseModel):
     focus: int | None = Field(default=None, ge=1, le=500)
 
 
+def lawyer_view(case: dict[str, Any]) -> dict[str, Any]:
+    """The case as the lawyer page needs it: an AI-drafted contract also comes as pages and with its drafting report."""
+    drafted = not case.get("files")
+    return {**case, "draft_pages": cases.draft_pages(case) if drafted else [],
+            "draft_report": cases.draft_report(case) if drafted else None}
+
+
 def case_contract(case: dict[str, Any]) -> list[dict[str, Any]]:
     """Full text of the case's uploads (the text the flags' offsets refer to)."""
     out = []
@@ -317,6 +324,24 @@ def verified_pdf(sid: str) -> FileResponse:
                         filename="verified-review.pdf")
 
 
+def final_contract_file(case: dict[str, Any] | None) -> FileResponse:
+    """The final contract of an approved case (made on approval; cases approved earlier get it on first download)."""
+    if not case or case["status"] != "approved":
+        raise HTTPException(404, "No approved contract yet")
+    path = cases.final_path(DATA, case["id"])
+    if not path.is_file():
+        try:
+            cases.render_final(DATA, case, case_contract(case))
+        except ValueError as exc:
+            raise HTTPException(404, str(exc)) from exc
+    return FileResponse(path, media_type="application/pdf", filename=cases.final_filename(case))
+
+
+@app.get("/api/sessions/{sid}/contract.pdf")
+def customer_final_contract(sid: str) -> FileResponse:
+    return final_contract_file(cases.latest_for_session(DATA, sid))
+
+
 @app.get("/lawyer")
 def lawyer_page() -> FileResponse:
     return FileResponse(ROOT / "static" / "lawyer.html")
@@ -330,7 +355,7 @@ def lawyer_cases() -> list[dict[str, Any]]:
 @app.get("/api/lawyer/cases/{case_id}", dependencies=[Depends(local_settings_request)])
 def lawyer_case(case_id: str) -> dict[str, Any]:
     try:
-        return cases.open_case(DATA, case_id)  # opening a waiting case marks it "in review" for the customer
+        return lawyer_view(cases.open_case(DATA, case_id))  # opening a waiting case marks it "in review" for the customer
     except Exception as exc:
         raise fail(exc) from exc
 
@@ -372,18 +397,20 @@ async def lawyer_chat(case_id: str, req: LawyerChat) -> dict[str, Any]:
         sid = case["sid"]
         state = load_state(DATA, sid)
         cfg = load_domain(state["domain"])
-        workspace.build(store, sid, cfg, state, store.preferences(sid), state.get("draft"))
+        root = workspace.build(store, sid, cfg, state, store.preferences(sid), state.get("draft"))
+        if not case.get("files"):
+            cases.write_draft_to_workspace(case, root)
         as_of = ris_date(cfg, state)
         system, prompt = cases.lawyer_prompt(case, as_of, req.message, req.focus)
         run_id = uuid.uuid4().hex
         payload = parse_payload(await run_model(selected_provider(DATA), store, sid, system, prompt, run_id))
-        ev = evidence.read(DATA, sid) + workspace.upload_evidence(store, sid)
+        ev = evidence.read(DATA, sid) + workspace.upload_evidence(store, sid) + cases.draft_evidence(case)
         verified, rejected = verify_citations(payload.get("citations") or [], ev, as_of)
         sources = [c for c in verified.values() if c.get("quote_verified")]
         number = {c["id"]: i for i, c in enumerate(sources, 1)}
         reply = re.sub(r"\s*\[(c\d+)\]", lambda m: f" [{number[m.group(1)]}]" if m.group(1) in number else "",
                        str(payload.get("reply") or "").strip())
-        numbers = {f["n"] for f in case["snapshot"].get("findings") or []}
+        numbers = {f["n"] for f in cases.all_findings(case)}
         sug = payload.get("suggestion") if isinstance(payload.get("suggestion"), dict) else None
         if not sug or sug.get("n") not in numbers or not str(sug.get("text") or "").strip():
             sug = None
@@ -397,6 +424,74 @@ async def lawyer_chat(case_id: str, req: LawyerChat) -> dict[str, Any]:
         return {"message": chat[-1], "chat": chat}
     except Exception as exc:
         raise fail(exc) from exc
+
+
+@app.post("/api/lawyer/cases/{case_id}/check-draft", dependencies=[Depends(local_settings_request)])
+async def lawyer_check_draft(case_id: str) -> dict[str, Any]:
+    """The lawyer asks the AI to check a contract the AI drafted. Same agent, workspace and tools as a review; a flag
+    survives only with verbatim draft wording, a verified law quote, and a passed support check."""
+    try:
+        case = cases.load(DATA, case_id)
+        if case.get("files"):
+            raise ValueError("This case has an uploaded contract: its flags come from the customer's review")
+        if case["status"] not in cases.OPEN:
+            raise ValueError("This case has already been decided")
+        if not cases.draft_pages(case):
+            raise ValueError("There is no drafted contract to check")
+        sid, provider = case["sid"], selected_provider(DATA)
+        state = load_state(DATA, sid)
+        cfg = load_domain(state["domain"])
+        root = workspace.build(store, sid, cfg, state, store.preferences(sid), state.get("draft"))
+        cases.write_draft_to_workspace(case, root)
+        as_of, lang = ris_date(cfg, state), case.get("lang") or "en"
+        run_id = uuid.uuid4().hex
+        payload = parse_payload(await run_model(provider, store, sid, *cases.draft_review_prompt(case, as_of, lang), run_id))
+        verified, _ = verify_citations(payload.get("citations") or [],
+                                       evidence.read(DATA, sid) + cases.draft_evidence(case), as_of)
+        flags, dropped = cases.draft_flags(case, payload.get("findings"), verified)
+        law = lambda f: [verified[c[2:]] for c in f["cite"]]
+        check: dict[str, Any] = {"checked": 0, "unsupported": 0, "partial": 0}
+        claims = [{"id": f"f{f['n']}", "claim": f"{f['title']}: {f['issue']}", "contract_wording": f["quote"],
+                   "sources": [{"source": c.get("label"), "quote": c["quote"]} for c in law(f)]} for f in flags]
+        if claims:
+            try:
+                verdicts = support.parse(await run_plain(provider, *support.prompt(claims, lang)), claims)
+                kept = []
+                for f in flags:
+                    v = verdicts.get(f"f{f['n']}")
+                    if v and v["verdict"] == "unsupported":
+                        dropped.append({**f, "reason": f"source does not support it: {v['reason']}"})
+                        continue
+                    if v and v["verdict"] == "partial":
+                        f.update(support="partial", support_note=v["reason"])
+                        check["partial"] += 1
+                    kept.append(f)
+                check.update(checked=len(verdicts), unsupported=len(flags) - len(kept))
+                start = len(case["snapshot"].get("findings") or [])
+                for i, f in enumerate(kept, start + 1):
+                    f["n"] = i
+                flags = kept
+            except Exception as exc:  # flags stay, the lawyer is told the check did not run
+                check = {"error": str(exc)[:200]}
+        used = {c for f in flags for c in f["cite"]}
+        citations = [{**verified[c[2:]], "id": c} for c in sorted(used)]
+        case = cases.load(DATA, case_id)  # reload: the lawyer may have saved work meanwhile
+        case["draft_review"] = {"findings": flags, "citations": citations, "ran_at": cases._now(),
+                                "reply": str(payload.get("reply") or "")[:1000], "dropped": len(dropped),
+                                "support_check": check}
+        cases.save(DATA, case)
+        return lawyer_view(case)
+    except Exception as exc:
+        raise fail(exc) from exc
+
+
+@app.get("/api/lawyer/cases/{case_id}/contract.pdf", dependencies=[Depends(local_settings_request)])
+def lawyer_final_contract(case_id: str) -> FileResponse:
+    try:
+        case = cases.load(DATA, case_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Case not found") from exc
+    return final_contract_file(case)
 
 
 @app.get("/api/lawyer/cases/{case_id}/verified.pdf", dependencies=[Depends(local_settings_request)])
@@ -580,20 +675,6 @@ def draft_pdf(sid: str) -> FileResponse:
                             content_disposition_type="inline")  # display in the preview pane, not download
     except Exception as exc:
         raise fail(exc) from exc
-
-
-VERIFY_MOCK_SECONDS = 3.0  # mock delay for the Verify button until the real check (behind login) exists
-
-
-@app.post("/api/sessions/{sid}/verify")
-async def verify(sid: str) -> dict[str, Any]:
-    """Mock for the Verify button: waits, then answers that verification is not available yet."""
-    try:
-        store.require_session(sid)
-    except Exception as exc:
-        raise fail(exc) from exc
-    await asyncio.sleep(VERIFY_MOCK_SECONDS)  # non-blocking: other requests keep being served
-    return {"status": "mock", "verified": None, "message": "Verification is not available yet; it needs login."}
 
 
 @app.put("/api/sessions/{sid}/preferences")

@@ -22,8 +22,6 @@ const I18N = [
   ['#empty-document h3', 'A space for the work itself', 'Platz für das Ergebnis'],
   ['#empty-document p', 'Upload a contract to inspect it here. A new draft will appear as a PDF when it is ready.', 'Laden Sie einen Vertrag hoch, um ihn hier anzusehen. Der Bericht erscheint hier als PDF.'],
   ['#download', '↓ Download PDF', '↓ PDF herunterladen'],
-  ['#verify .btn-label', 'Verify', 'Verifizieren'],
-  ['#verify', 'Verify this draft (preview: the real check comes with login)', 'Diesen Entwurf verifizieren (Vorschau: die echte Prüfung kommt mit der Anmeldung)', 'title'],
 ];
 const T = {
   en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', thinking: ['Reading your question…', 'Searching your document…', 'Reading the law in RIS…', 'Checking the sources…', 'Writing the answer…'], waiting: 'Waiting for the answer…', newConversation: 'New conversation', rename: 'Rename', delete: 'Delete', deleteConfirm: 'Delete from list?', yes: 'Yes', no: 'No', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
@@ -901,15 +899,6 @@ $('message-input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.
 $('file-input').onchange = e => upload(e.target.files[0]);
 $('stage-file-input').onchange = e => upload(e.target.files[0]);
 $('open-workspace').onclick = () => openDrawer('sources');
-// Verify: mock until login exists; the backend waits ~3 s and answers {status: 'mock'}. The button spins meanwhile.
-async function verifyDocument(sid) { return api(`/api/sessions/${sid}/verify`, { method: 'POST' }); }
-$('verify').onclick = async () => {
-  const btn = $('verify');
-  if (btn.getAttribute('aria-busy') === 'true' || !state.sid) return;
-  btn.disabled = true; btn.setAttribute('aria-busy', 'true');
-  try { await verifyDocument(state.sid); } catch (error) { appendMessage('system', error.message); }
-  finally { btn.disabled = false; btn.setAttribute('aria-busy', 'false'); }
-};
 $('open-sources').onclick = () => {
   state.showSources = !state.showSources;
   try { localStorage.setItem('clause-studio-show-sources', state.showSources ? '1' : '0'); } catch {}
@@ -982,10 +971,30 @@ function askLawyer() {
   $('lawyer-modal-actions').querySelector('.primary').disabled = true;  // enabled once the notary question is answered
   setTimeout(() => yesNo.querySelector('button').focus(), 30);
 }
+function downloadRow(href, title, text, primary) {
+  const a = h('a', `download-row${primary ? ' primary' : ''}`); a.href = href; a.target = '_blank'; a.rel = 'noopener';
+  const t = h('span', 'dl-text'); t.append(h('strong', '', title), h('small', '', text));
+  a.append(h('span', 'dl-icon', '↓'), t);
+  return a;
+}
+function showVerified(c) {
+  const body = [
+    h('p', '', tr(`${c.lawyer_name} hat Ihr Dokument am ${lawyerWhen(c.decided_at)} geprüft und freigegeben.`,
+      `${c.lawyer_name} reviewed and approved your document on ${lawyerWhen(c.decided_at)}.`)),
+    downloadRow(`/api/sessions/${state.sid}/contract.pdf`, tr('Fertiger Vertrag', 'Final contract'),
+      tr('Nur der Vertrag mit den freigegebenen Änderungen: ohne Notizen, ohne Bericht. Bereit zur Unterschrift.',
+        'Just the contract with the approved changes: no notes, no report. Ready to sign.'), true),
+    downloadRow(`/api/sessions/${state.sid}/verified.pdf`, tr('Bericht des Anwalts', "Lawyer's report"),
+      tr('Die Prüfung mit Freigabevermerk, Anmerkungen zu jeder Klausel und den Quellen.',
+        'The review with the approval stamp, notes on each clause and the sources.'), false),
+  ];
+  if (c.lawyer_note) body.push(h('div', 'lawyer-quote', c.lawyer_note));
+  lawyerModal(tr('Ihr Vertrag ist geprüft', 'Your contract is verified'), body, [[tr('Schließen', 'Close'), '', closeLawyerModal]]);
+}
 function lawyerInfo() {
   const c = state.lawyer;
   if (!c || !['waiting', 'in_review', 'approved', 'changes_requested'].includes(c.status)) return askLawyer();
-  if (c.status === 'approved') { window.open(`/api/sessions/${state.sid}/verified.pdf`, '_blank', 'noopener'); return; }
+  if (c.status === 'approved') { showVerified(c); return; }
   const body = [];
   if (c.status === 'changes_requested') {
     body.push(h('p', '', tr(`${c.lawyer_name} hat am ${lawyerWhen(c.decided_at)} geantwortet:`, `${c.lawyer_name} replied on ${lawyerWhen(c.decided_at)}:`)));
@@ -1010,7 +1019,7 @@ async function refreshLawyer() {
     state.lawyer = c;
     if (before && c && before.id === c.id && before.status !== c.status && ['approved', 'changes_requested'].includes(c.status)) {
       appendMessage('system', c.status === 'approved'
-        ? tr(`✓ ${c.lawyer_name} hat Ihr Dokument geprüft und freigegeben. Oben rechts können Sie das geprüfte Dokument herunterladen.`, `✓ ${c.lawyer_name} reviewed and approved your document. Download the verified document at the top right.`)
+        ? tr(`✓ ${c.lawyer_name} hat Ihr Dokument geprüft und freigegeben. Den fertigen Vertrag und den Bericht finden Sie oben rechts unter „Geprüft“.`, `✓ ${c.lawyer_name} reviewed and approved your document. Get the final contract and the lawyer's report from the “Verified” button at the top right.`)
         : tr(`${c.lawyer_name} bittet um Änderungen. Klicken Sie oben rechts, um die Nachricht zu lesen.`, `${c.lawyer_name} asked for changes. Click the button at the top right to read their message.`));
     }
   } catch { state.lawyer = null; }

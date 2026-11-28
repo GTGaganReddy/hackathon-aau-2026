@@ -102,7 +102,9 @@ def _numbered_canvas(labels: dict[str, str], font: str):
 
 
 def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: list[dict[str, Any]],
-               lang: str = "de", labels_override: dict[str, str] | None = None) -> None:
+               lang: str = "de", labels_override: dict[str, str] | None = None, plain: bool = False) -> None:
+    """plain=True: a document to use as it is (e.g. the final contract): no eyebrow, date line or branding,
+    footer with page numbers only."""
     f = _fonts()
     labels = {**TEXT.get(lang, TEXT["de"]), **(labels_override or {})}
     eyebrow = ParagraphStyle("Eyebrow", fontName=f["sans-bold"], fontSize=7.5, leading=10, textColor=MUTED,
@@ -127,7 +129,9 @@ def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: 
         return [Paragraph(escape(str(text).upper()), h2),  # upper first: "&#x27;".upper() is not a valid entity
                 HRFlowable(width="100%", thickness=0.6, color=LINE, spaceBefore=0, spaceAfter=7)]
 
-    story: list[Any] = [
+    if plain:
+        labels["footer"] = labels_override.get("footer", "") if labels_override else ""
+    story: list[Any] = ([Paragraph(escape(title), title_style), Spacer(1, 10)] if title else []) if plain else [
         Paragraph(labels["eyebrow"], eyebrow),
         Paragraph(escape(title), title_style),
         Paragraph(f"{labels['created']} {date.today().strftime('%d.%m.%Y')}", meta),
