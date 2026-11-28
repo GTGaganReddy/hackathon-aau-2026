@@ -24,8 +24,8 @@ const I18N = [
   ['#download', '↓ Download PDF', '↓ PDF herunterladen'],
 ];
 const T = {
-  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', thinking: ['Reading your question…', 'Searching your document…', 'Reading the law in RIS…', 'Checking the sources…', 'Writing the answer…'], waiting: 'Waiting for the answer…', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
-  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', thinking: ['Lese Ihre Frage…', 'Durchsuche Ihr Dokument…', 'Lese das Gesetz im RIS…', 'Prüfe die Quellen…', 'Formuliere die Antwort…'], waiting: 'Warte auf die Antwort…', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden', checklistTitle: 'Angaben:', askingNow: 'Wird gerade erfragt', allCollected: 'Alle Kriterien erfüllt' },
+  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', thinking: ['Reading your question…', 'Searching your document…', 'Reading the law in RIS…', 'Checking the sources…', 'Writing the answer…'], waiting: 'Waiting for the answer…', newConversation: 'New conversation', rename: 'Rename', delete: 'Delete', deleteConfirm: 'Delete from list?', yes: 'Yes', no: 'No', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
+  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', thinking: ['Lese Ihre Frage…', 'Durchsuche Ihr Dokument…', 'Lese das Gesetz im RIS…', 'Prüfe die Quellen…', 'Formuliere die Antwort…'], waiting: 'Warte auf die Antwort…', newConversation: 'Neues Gespräch', rename: 'Umbenennen', delete: 'Löschen', deleteConfirm: 'Aus der Liste löschen?', yes: 'Ja', no: 'Nein', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden', checklistTitle: 'Angaben:', askingNow: 'Wird gerade erfragt', allCollected: 'Alle Kriterien erfüllt' },
 };
 // German checklist labels (the API only returns the English label); unknown names fall back to the API label
 const LABEL_DE = {
@@ -212,18 +212,93 @@ async function openCitationPage(fileId, page) {
     }
   } catch (error) { appendMessage('system', error.message); }
 }
+// inline SVG icons: render everywhere (emoji like 🗑 need an emoji font and can show up as an empty box)
+const ICON_ATTRS = 'viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"';
+const ICON_PENCIL = `<svg ${ICON_ATTRS}><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>`;
+const ICON_TRASH = `<svg ${ICON_ATTRS}><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>`;
+// ---- conversation list: lives in this browser's localStorage as [{id, title, renamed?, at?}]; `at` = last activity (ISO)
+function saveSessions() { localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions)); }
+function sortedSessions() {  // most recent activity first; entries without a date keep "newest added first" at the end
+  const order = new Map(state.sessions.map((s, i) => [s.id, i]));
+  return state.sessions.slice().sort((a, b) => (b.at || '').localeCompare(a.at || '') || order.get(b.id) - order.get(a.id));
+}
+function sessionTitle(item) { return item.renamed ? item.title : (item.title && item.title !== 'New conversation' ? item.title : t('newConversation')); }
+function sessionDate(iso) {  // "12 Nov" (de: "12. Nov."), with the year when it is not this year
+  const d = new Date(iso); if (isNaN(d)) return '';
+  const opts = { day: 'numeric', month: 'short', ...(d.getFullYear() !== new Date().getFullYear() && { year: 'numeric' }) };
+  return d.toLocaleDateString(state.lang === 'de' ? 'de-AT' : 'en-GB', opts);
+}
+function touchSession(sid) {
+  const item = state.sessions.find(x => x.id === sid); if (!item) return;
+  item.at = new Date().toISOString(); saveSessions(); renderSessionList();
+}
+async function backfillSessionDates() {  // older entries have no date: take the last message's time once, then it is stored
+  const todo = state.sessions.filter(s => !s.at);
+  await Promise.all(todo.map(async item => {
+    try {
+      const last = (await api(`/api/sessions/${item.id}`)).messages.at(-1)?.created_at;  // SQLite UTC "YYYY-MM-DD HH:MM:SS"
+      if (last) item.at = new Date(last.replace(' ', 'T') + 'Z').toISOString();
+    } catch { /* unknown on this server: no date */ }
+  }));
+  if (todo.some(s => s.at)) { saveSessions(); renderSessionList(); }
+}
 function renderSessionList() {
   const list = $('session-list'); list.replaceChildren();
-  for (const item of state.sessions.slice().reverse()) {
-    const button = h('button', `session-item ${item.id === state.sid ? 'active' : ''}`, item.title || 'New conversation');
+  const edit = state.sessionEdit || {};
+  for (const item of sortedSessions()) {
+    const row = h('div', `session-row ${item.id === state.sid ? 'active' : ''}`);
+    if (edit.id === item.id && edit.mode === 'rename') {
+      const input = h('input', 'session-rename'); input.value = sessionTitle(item); input.maxLength = 80;
+      input.setAttribute('aria-label', t('rename'));
+      let done = false;
+      const finish = save => {
+        if (done) return; done = true; state.sessionEdit = null;
+        const value = input.value.trim();
+        if (save && value) { item.title = value; item.renamed = true; saveSessions(); }  // empty name keeps the old one
+        renderSessionList();
+      };
+      input.onkeydown = e => { if (e.key === 'Enter') { e.preventDefault(); finish(true); } else if (e.key === 'Escape') finish(false); };
+      input.onblur = () => finish(true);
+      row.appendChild(input); list.appendChild(row);
+      requestAnimationFrame(() => { input.focus(); input.select(); });
+      continue;
+    }
+    if (edit.id === item.id && edit.mode === 'delete') {
+      row.classList.add('confirm');
+      const yes = h('button', 'session-confirm danger', t('yes')), no = h('button', 'session-confirm', t('no'));
+      yes.onclick = () => deleteSession(item.id);
+      no.onclick = () => { state.sessionEdit = null; renderSessionList(); };
+      row.onkeydown = e => { if (e.key === 'Escape') no.onclick(); };
+      row.append(h('span', 'session-confirm-text', t('deleteConfirm')), yes, no); list.appendChild(row);
+      requestAnimationFrame(() => no.focus());
+      continue;
+    }
+    const button = h('button', 'session-item');
+    button.append(h('span', 'session-title', sessionTitle(item)));
+    if (item.at) button.append(h('span', 'session-date', sessionDate(item.at)));
+    button.title = sessionTitle(item);
     button.onclick = () => loadSession(item.id);
-    list.appendChild(button);
+    const actions = h('span', 'session-actions');
+    const rename = h('button', 'session-action'), del = h('button', 'session-action delete');
+    rename.innerHTML = ICON_PENCIL; del.innerHTML = ICON_TRASH;
+    rename.title = t('rename'); rename.setAttribute('aria-label', `${t('rename')}: ${sessionTitle(item)}`);
+    del.title = t('delete'); del.setAttribute('aria-label', `${t('delete')}: ${sessionTitle(item)}`);
+    rename.onclick = () => { state.sessionEdit = { id: item.id, mode: 'rename' }; renderSessionList(); };
+    del.onclick = () => { state.sessionEdit = { id: item.id, mode: 'delete' }; renderSessionList(); };
+    actions.append(rename, del); row.append(button, actions); list.appendChild(row);
   }
+}
+async function deleteSession(sid) {  // removes it from this browser's list; the server keeps the data in data/
+  state.sessionEdit = null;
+  state.sessions = state.sessions.filter(s => s.id !== sid); saveSessions();
+  if (sid !== state.sid) { renderSessionList(); return; }
+  const next = sortedSessions()[0];
+  try { if (next) await loadSession(next.id); else await newSession(); } catch { await newSession(); }
 }
 async function newSession() {
   const data = await api('/api/sessions', { method: 'POST' });
-  state.sessions.push({ id: data.id, title: 'New conversation' });
-  localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions));
+  state.sessions.push({ id: data.id, title: 'New conversation', at: new Date().toISOString() });
+  saveSessions();
   await loadSession(data.id);
 }
 async function loadSession(sid) {
@@ -431,10 +506,8 @@ async function send() {
   $('message-input').value = '';
   appendMessage('user', text);
   const item = state.sessions.find(x => x.id === state.sid);
-  if (item && item.title === 'New conversation') {
-    item.title = text.slice(0, 34); renderSessionList();
-    localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions));
-  }
+  if (item && !item.renamed && item.title === 'New conversation') item.title = text.slice(0, 34);  // a user's name is never overwritten
+  touchSession(state.sid);  // last activity: saves and re-sorts the list
   state.sending = true; state.tray?.classList.add('busy');
   const sendButton = $('send'), sendTitle = sendButton.title;
   sendButton.disabled = true; sendButton.title = t('waiting');
@@ -681,6 +754,7 @@ async function init() {
   state.sessions = JSON.parse(localStorage.getItem('clause-studio-sessions') || '[]');
   const current = new URLSearchParams(location.search).get('session') || localStorage.getItem('clause-studio-current');
   try { if (current) await loadSession(current); else await newSession(); } catch { await newSession(); }
+  backfillSessionDates();
   await refreshHealth();
 }
 async function refreshHealth() {
@@ -691,7 +765,7 @@ async function refreshHealth() {
   } catch { $('status').textContent = 'Service unavailable'; }
 }
 $('new-session').onclick = newSession;
-$('lang-toggle').onclick = () => { state.lang = state.lang === 'de' ? 'en' : 'de'; try { localStorage.setItem('clause-studio-lang', state.lang); } catch {} applyLang();
+$('lang-toggle').onclick = () => { state.lang = state.lang === 'de' ? 'en' : 'de'; try { localStorage.setItem('clause-studio-lang', state.lang); } catch {} applyLang(); renderSessionList();
   relabelTray(); };
 $('domain-select').onchange = () => { hideChecklist(); state.status = null; };
 $('start-create').onclick = () => { state.mode = 'create'; updateMode(); $('message-input').placeholder = 'Describe the contract you want to create...'; $('message-input').focus(); };
