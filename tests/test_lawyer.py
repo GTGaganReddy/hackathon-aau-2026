@@ -232,12 +232,51 @@ class LawyerTests(unittest.TestCase):
         final = fitz.open(stream=self.client.get(f"/api/sessions/{self.sid}/contract.pdf").content, filetype="pdf")
         text = " ".join(" ".join(p.get_text().split()) for p in final)
         self.assertTrue(text.startswith("Rental agreement"))                         # "Contract draft:" prefix dropped
-        self.assertIn("PARTIES", text)
+        self.assertIn("Parties", text)                                             # contract-style heading
         self.assertIn("may be adjusted once a year in line with the CPI", text)
         self.assertNotIn("Not legal advice", text)                                  # the AI disclaimer is not in the contract
         self.assertNotIn("Mag. Anna Huber", text)
         # a decided case cannot be checked again
         self.assertEqual(self.client.post(f"/api/lawyer/cases/{case['id']}/check-draft", json={}).status_code, 400)
+
+    def test_word_upload_final_contract_keeps_layout_and_signature_table(self):
+        import io
+        import pymupdf as fitz
+        from docx import Document
+        doc = Document()
+        doc.add_heading("Clause 6 Price", level=1)
+        p = doc.add_paragraph("6.4 The Contractor ")
+        p.add_run("may revise this hourly rate at any time").bold = False
+        p.add_run(" by giving notice.")
+        doc.add_paragraph("Place: Klagenfurt")
+        table = doc.add_table(rows=1, cols=2)
+        table.cell(0, 0).text = "______________\nAlpenByte GmbH\n(Contractor)"
+        table.cell(0, 1).text = "______________\nLena Beispiel\n(Customer)"
+        buf = io.BytesIO(); doc.save(buf)
+        f = self.store.add_file(self.sid, "agreement.docx", buf.getvalue())
+        text = self.client.get(f"/api/sessions/{self.sid}/files/{f['id']}/text").json()["pages"][0]["text"]
+        self.assertIn("Lena Beispiel", text)                                      # the signature table is read now
+        q = "may revise this hourly rate at any time"
+        a = text.index(q)
+        draft = dict(DRAFT, findings=[{**DRAFT["findings"][0], "file_id": f["id"], "page": 1, "start": a, "end": a + len(q), "quote": q}])
+        (self.root / self.sid / "draft.json").write_text(json.dumps(draft), encoding="utf-8")
+        case = self.client.post(f"/api/sessions/{self.sid}/lawyer", json={}).json()
+        self.client.post(f"/api/lawyer/cases/{case['id']}/decision", json={
+            "decision": "approved", "name": "Mag. Anna Huber", "note": "",
+            "finding_notes": {"1": {"verdict": "agree", "text": "may adjust this hourly rate once a year in line with the CPI"}}})
+        self.assertTrue(self.client.get(f"/api/sessions/{self.sid}/lawyer").json()["final_docx"])
+        word = self.client.get(f"/api/sessions/{self.sid}/contract.docx")
+        self.assertEqual(word.status_code, 200)
+        out = Document(io.BytesIO(word.content))
+        self.assertEqual(out.paragraphs[0].style.name, "Heading 1")                 # headings keep their style
+        self.assertEqual(out.paragraphs[1].text, "6.4 The Contractor may adjust this hourly rate once a year in line with the CPI by giving notice.")
+        self.assertEqual(len(out.tables), 1)                                       # signature table kept
+        self.assertIn("Lena Beispiel", out.tables[0].cell(0, 1).text)
+        pdf = fitz.open(stream=self.client.get(f"/api/sessions/{self.sid}/contract.pdf").content, filetype="pdf")
+        body = " ".join(" ".join(pg.get_text().split()) for pg in pdf)
+        self.assertIn("once a year in line with the CPI", body)
+        self.assertIn("______________ AlpenByte GmbH (Contractor)", body)           # signature lines with names
+        self.assertNotIn("at any time", body)
 
     def test_lawyer_pages_only_from_this_computer(self):
         r = self.client.get("/api/lawyer/cases", headers={"host": "example.com"})

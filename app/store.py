@@ -90,8 +90,8 @@ class Store:
             with fitz.open(path) as pdf:
                 pages = [page.get_text(sort=True) for page in pdf]
         elif suffix == ".docx":
-            doc = Document(path)
-            pages = ["\n".join(p.text for p in doc.paragraphs if p.text.strip())]
+            from .contract_doc import docx_text
+            pages = [docx_text(path)]  # tables (e.g. the signature block) included, in reading order
         else:
             pages = [content.decode("utf-8", errors="replace")]
         with self._db() as db:

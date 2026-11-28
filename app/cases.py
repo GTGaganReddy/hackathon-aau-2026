@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .contract_doc import apply_to_docx, docx_blocks, text_blocks
 from .pdf import render_pdf
 
 STATUSES = {"waiting", "in_review", "approved", "changes_requested"}
@@ -331,7 +332,8 @@ def lawyer_prompt(case: dict[str, Any], contract_date: str, message: str, focus:
 
 
 def decide(root: Path, case_id: str, decision: str, name: str, note: str,
-           finding_notes: dict[str, dict[str, str]], contract: list[dict[str, Any]] | None = None) -> dict[str, Any]:
+           finding_notes: dict[str, dict[str, str]], contract: list[dict[str, Any]] | None = None,
+           originals: list[dict[str, Any]] | None = None) -> dict[str, Any]:
     if decision not in {"approved", "changes_requested"}:
         raise ValueError("decision must be approved or changes_requested")
     if not name.strip():
@@ -346,29 +348,61 @@ def decide(root: Path, case_id: str, decision: str, name: str, note: str,
     case["work"] = notes
     if decision == "approved":
         render_verified(root, case, contract)
-        render_final(root, case, contract)
+        render_final(root, case, contract, originals)
     save(root, case)
     return case
 
 
-def final_path(root: Path, case_id: str) -> Path:
-    return _dir(root) / f"{case_id}.contract.pdf"
+def final_path(root: Path, case_id: str, ext: str = "pdf") -> Path:
+    return _dir(root) / f"{case_id}.contract.{ext}"
 
 
-def final_filename(case: dict[str, Any]) -> str:
-    base = (case.get("files") or [{}])[0].get("filename") or re.sub(r"^(Contract draft|Vertragsentwurf):\s*", "",
+def final_filename(case: dict[str, Any], ext: str = "pdf") -> str:
+    main = next((f for f in case.get("files") or [] if f["id"] == main_file_id(case)), {})
+    base = main.get("filename") or re.sub(r"^(Contract draft|Vertragsentwurf):\s*", "",
                                                                  str(case["snapshot"].get("title") or "contract"))
     base = re.sub(r"\.[A-Za-z0-9]{2,5}$", "", base)
-    return re.sub(r"[^A-Za-z0-9._-]+", "_", base)[:80].strip("_") + "_final.pdf"
+    return re.sub(r"[^A-Za-z0-9._-]+", "_", base)[:80].strip("_") + f"_final.{ext}"
 
 
-def render_final(root: Path, case: dict[str, Any], contract: list[dict[str, Any]] | None = None) -> Path:
-    """The contract itself, with the approved changes, ready to use: no stamp, notes, report or sources."""
+def final_changes(case: dict[str, Any], file_id: str) -> list[tuple[str, str]]:
+    """(old wording, new wording) for every flag of this file that gets new wording in the approved version."""
+    notes = (case.get("lawyer") or {}).get("finding_notes") or {}
+    out = []
+    for f in all_findings(case):
+        new = final_wording(f, notes.get(str(f["n"])) or {}) if f.get("file_id") == file_id else None
+        if new is not None:
+            out.append((f["quote"], new))
+    return out
+
+
+def main_file_id(case: dict[str, Any]) -> str | None:
+    """The upload that is the contract: the one the flags are on; if equal (or none), the most recent upload.
+    Other uploads (a second copy, an attachment) are not part of the final contract."""
+    files = [f["id"] for f in case.get("files") or []]
+    if not files:
+        return None
+    count = {fid: sum(1 for x in all_findings(case) if x.get("file_id") == fid) for fid in files}
+    return max(reversed(files), key=lambda fid: count[fid])
+
+
+def render_final(root: Path, case: dict[str, Any], contract: list[dict[str, Any]] | None = None,
+                 originals: list[dict[str, Any]] | None = None) -> Path:
+    """The contract itself, with the approved changes, ready to use: no stamp, notes, report or sources.
+    A Word upload is changed in place (its layout, headings and signature table stay) and also given as .docx."""
+    title, main = "", main_file_id(case)
+    word = [o for o in originals or [] if o.get("file_id") == main and str(o.get("path", "")).lower().endswith(".docx")]
     if draft_pages(case):
         title = re.sub(r"^(Contract draft|Vertragsentwurf):\s*", "", str(case["snapshot"].get("title") or ""))
         blocks = approved_draft_blocks(case)
+    elif word:
+        docx = final_path(root, case["id"], "docx")
+        case["final_missed"] = apply_to_docx(Path(word[0]["path"]), docx, final_changes(case, word[0]["file_id"]))
+        blocks = docx_blocks(docx)
     else:
-        title, blocks = "", approved_contract(case, contract or [])  # an uploaded contract carries its own title
+        blocks = []
+        for text in approved_texts(case, [d for d in contract or [] if d.get("file_id") == main]):
+            blocks += text_blocks(text)
     if not blocks:
         raise ValueError("There is no contract text to put in the final document")
     path = final_path(root, case["id"])
@@ -388,6 +422,26 @@ def final_wording(f: dict[str, Any], note: dict[str, Any]) -> str | None:
     if note.get("verdict") == "agree" and f.get("revision"):
         return f["revision"]["text"]
     return None
+
+
+def approved_texts(case: dict[str, Any], contract: list[dict[str, Any]]) -> list[str]:
+    """The text of each uploaded file with the approved changes applied."""
+    notes = (case.get("lawyer") or {}).get("finding_notes") or {}
+    out = []
+    for doc in contract:
+        pages = []
+        for page in doc.get("pages", []):
+            text, pos, parts = page.get("text", ""), 0, []
+            for f in sorted((x for x in all_findings(case) if x.get("file_id") == doc["file_id"] and x.get("page") == page["page"]),
+                            key=lambda x: x["start"]):
+                new = final_wording(f, notes.get(str(f["n"])) or {})
+                if new is None or f["start"] < pos:
+                    continue
+                parts += [text[pos:f["start"]], new]
+                pos = f["end"]
+            pages.append("".join(parts) + text[pos:])
+        out.append("\n\n".join(pages))
+    return out
 
 
 def approved_contract(case: dict[str, Any], contract: list[dict[str, Any]]) -> list[dict[str, Any]]:
@@ -480,4 +534,6 @@ def summary(case: dict[str, Any]) -> dict[str, Any]:
             "checked": len(case.get("work") or {}),
             "lawyer_name": lawyer.get("name"), "lawyer_note": lawyer.get("note"), "decided_at": lawyer.get("decided_at"),
             "verified_pdf": case["status"] == "approved", "final_pdf": case["status"] == "approved",
+            "final_docx": case["status"] == "approved" and any(
+                f["id"] == main_file_id(case) and str(f.get("filename", "")).lower().endswith(".docx") for f in case.get("files") or []),
             "final_filename": final_filename(case)}

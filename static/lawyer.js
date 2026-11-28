@@ -327,7 +327,11 @@ function renderDecision() {
       const links = h('span', 'actions');
       const fin = h('a', 'btn approve', 'Final contract ↗'); fin.href = `/api/lawyer/cases/${c.id}/contract.pdf`; fin.target = '_blank';
       const rep = h('a', 'btn', 'Lawyer\u2019s report ↗'); rep.href = `/api/lawyer/cases/${c.id}/verified.pdf`; rep.target = '_blank';
-      links.append(fin, ' ', rep); d.appendChild(links);
+      links.append(fin, ' ');
+      if ((c.files || []).some(f => /\.docx$/i.test(f.filename || ''))) {
+        const w = h('a', 'btn', 'Word ↗'); w.href = `/api/lawyer/cases/${c.id}/contract.docx`; w.target = '_blank'; links.append(w, ' ');
+      }
+      links.append(rep); d.appendChild(links);
     }
   }
 }

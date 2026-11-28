@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from reportlab.lib import colors
-from reportlab.lib.enums import TA_JUSTIFY, TA_LEFT
+from reportlab.lib.enums import TA_CENTER, TA_JUSTIFY, TA_LEFT
 from reportlab.lib.pagesizes import A4
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.lib.units import mm
@@ -125,6 +125,16 @@ def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: 
     src_quote = ParagraphStyle("SrcQuote", parent=src, fontName=f.get("sans-italic", f["sans"]), textColor=MUTED,
                                spaceAfter=7)
 
+    # contract styles (plain documents): the contract's own title, clause headings and body text
+    c_title = ParagraphStyle("CTitle", fontName=f["serif"], fontSize=18, leading=23, textColor=NAVY, alignment=TA_CENTER,
+                             spaceAfter=4)
+    c_h1 = ParagraphStyle("CH1", fontName=f["sans-bold"], fontSize=11, leading=15, textColor=NAVY, spaceBefore=13,
+                          spaceAfter=4, keepWithNext=1)
+    c_h2 = ParagraphStyle("CH2", fontName=f["sans-bold"], fontSize=10, leading=14, textColor=INK, spaceBefore=9,
+                          spaceAfter=3, keepWithNext=1)
+    c_center = ParagraphStyle("CCenter", parent=body, alignment=TA_CENTER)
+    c_cell = ParagraphStyle("CCell", parent=body, alignment=TA_LEFT, spaceAfter=0)
+
     def section_heading(text: str) -> list[Any]:
         return [Paragraph(escape(str(text).upper()), h2),  # upper first: "&#x27;".upper() is not a valid entity
                 HRFlowable(width="100%", thickness=0.6, color=LINE, spaceBefore=0, spaceAfter=7)]
@@ -139,10 +149,30 @@ def render_pdf(path: Path, title: str, blocks: list[dict[str, Any]], citations: 
     ]
     for block in blocks[:400]:
         typ = block.get("type")
-        if typ == "heading":
+        if typ == "heading" and plain:
+            story.append(Paragraph(escape(str(block.get("text", ""))), c_h1))
+        elif typ == "heading":
             story.extend(section_heading(block.get("text", "")))
+        elif typ == "title":
+            story.append(Paragraph(escape(str(block.get("text", ""))), c_title))
+        elif typ == "h1":
+            story.append(Paragraph(escape(str(block.get("text", ""))), c_h1))
+        elif typ == "h2":
+            story.append(Paragraph(escape(str(block.get("text", ""))), c_h2))
+        elif typ == "spacer":
+            story.append(Spacer(1, 8))
+        elif typ == "cells":  # e.g. the signature block: columns side by side, lines kept
+            rows = [[Paragraph("<br/>".join(escape(x) for x in str(cell).splitlines()), c_cell) for cell in row]
+                    for row in block.get("rows", [])[:60] if row]
+            if rows:
+                story.append(Spacer(1, 10))
+                story.append(Table(rows, colWidths=[f"{100 / max(len(r) for r in rows):.0f}%"] * max(len(r) for r in rows),
+                                   style=TableStyle([("VALIGN", (0, 0), (-1, -1), "TOP"),
+                                                     ("LEFTPADDING", (0, 0), (-1, -1), 0), ("RIGHTPADDING", (0, 0), (-1, -1), 14)])))
         elif typ == "paragraph":
-            story.append(Paragraph(_cited(block.get("text", "")), body))
+            text = _cited(block.get("text", ""))
+            story.append(Paragraph(f"<b>{text}</b>" if block.get("bold") else text,
+                                   c_center if block.get("align") == "center" else body))
         elif typ == "quote":
             story.append(Table([[Paragraph(_cited(block.get("text", "")), quote)]], colWidths=["100%"],
                                style=TableStyle([("LINEBEFORE", (0, 0), (0, -1), 2.5, GOLD),

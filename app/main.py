@@ -284,6 +284,17 @@ def lawyer_view(case: dict[str, Any]) -> dict[str, Any]:
             "draft_report": cases.draft_report(case) if drafted else None}
 
 
+def case_originals(case: dict[str, Any]) -> list[dict[str, Any]]:
+    """The uploaded files themselves (path on disk), so a Word original can be changed in place."""
+    out = []
+    for f in case.get("files") or []:
+        try:
+            out.append({"file_id": f["id"], "filename": f["filename"], "path": store.file(case["sid"], f["id"])["path"]})
+        except KeyError:
+            continue
+    return out
+
+
 def case_contract(case: dict[str, Any]) -> list[dict[str, Any]]:
     """Full text of the case's uploads (the text the flags' offsets refer to)."""
     out = []
@@ -324,22 +335,35 @@ def verified_pdf(sid: str) -> FileResponse:
                         filename="verified-review.pdf")
 
 
-def final_contract_file(case: dict[str, Any] | None) -> FileResponse:
-    """The final contract of an approved case (made on approval; cases approved earlier get it on first download)."""
+FINAL_FORMAT = 2  # bump when the final contract's layout changes, so older files are made again
+
+
+def final_contract_file(case: dict[str, Any] | None, ext: str = "pdf") -> FileResponse:
+    """The final contract of an approved case (made on approval; made again on download if older than the layout)."""
     if not case or case["status"] != "approved":
         raise HTTPException(404, "No approved contract yet")
-    path = cases.final_path(DATA, case["id"])
-    if not path.is_file():
+    path = cases.final_path(DATA, case["id"], ext)
+    if not path.is_file() or case.get("final_format") != FINAL_FORMAT:
         try:
-            cases.render_final(DATA, case, case_contract(case))
+            cases.render_final(DATA, case, case_contract(case), case_originals(case))
+            case["final_format"] = FINAL_FORMAT
+            cases.save(DATA, case)
         except ValueError as exc:
             raise HTTPException(404, str(exc)) from exc
-    return FileResponse(path, media_type="application/pdf", filename=cases.final_filename(case))
+    if not path.is_file():
+        raise HTTPException(404, "The final contract is only available as PDF for this upload")
+    media = "application/pdf" if ext == "pdf" else "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+    return FileResponse(path, media_type=media, filename=cases.final_filename(case, ext))
 
 
 @app.get("/api/sessions/{sid}/contract.pdf")
 def customer_final_contract(sid: str) -> FileResponse:
     return final_contract_file(cases.latest_for_session(DATA, sid))
+
+
+@app.get("/api/sessions/{sid}/contract.docx")
+def customer_final_contract_docx(sid: str) -> FileResponse:
+    return final_contract_file(cases.latest_for_session(DATA, sid), "docx")
 
 
 @app.get("/lawyer")
@@ -374,7 +398,8 @@ def lawyer_case_text(case_id: str, fid: str) -> dict[str, Any]:
 def lawyer_decide(case_id: str, req: LawyerDecision) -> dict[str, Any]:
     try:
         case = cases.load(DATA, case_id)
-        return cases.decide(DATA, case_id, req.decision, req.name, req.note, req.finding_notes, case_contract(case))
+        return cases.decide(DATA, case_id, req.decision, req.name, req.note, req.finding_notes, case_contract(case),
+                            case_originals(case))
     except Exception as exc:
         raise fail(exc) from exc
 
@@ -492,6 +517,15 @@ def lawyer_final_contract(case_id: str) -> FileResponse:
     except KeyError as exc:
         raise HTTPException(404, "Case not found") from exc
     return final_contract_file(case)
+
+
+@app.get("/api/lawyer/cases/{case_id}/contract.docx", dependencies=[Depends(local_settings_request)])
+def lawyer_final_contract_docx(case_id: str) -> FileResponse:
+    try:
+        case = cases.load(DATA, case_id)
+    except KeyError as exc:
+        raise HTTPException(404, "Case not found") from exc
+    return final_contract_file(case, "docx")
 
 
 @app.get("/api/lawyer/cases/{case_id}/verified.pdf", dependencies=[Depends(local_settings_request)])
