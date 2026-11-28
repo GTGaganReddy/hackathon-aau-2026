@@ -121,6 +121,19 @@ Grounding is enforced outside the model, in three layers:
 
 Knowledge is a map, not evidence: the agent uses it to find the right source quickly, then has to fetch and quote it.
 
+## Code interpreter (Docker)
+
+The agent has a `run_code` tool: Python or bash in a Docker container, like a coding agent, but never on your computer.
+Each conversation has a work folder (`data/<sid>/work/`, mounted at `/work`): `inputs/` holds the uploaded originals
+(and `inputs/final/` the lawyer-approved contract), and every file the agent writes to `out/` appears as a download
+in its chat reply. Inside: LibreOffice (real Word ↔ PDF), python-docx, PyMuPDF, pdf2docx, Pillow, requests, pandas,
+internet access. Outside: nothing (only that folder, unprivileged user, no capabilities, memory/CPU/time limits;
+your Claude/ChatGPT login never enters the container). Ask e.g. *"put this logo at the top and give me a PDF"*.
+
+Setup once: install and start **Docker Desktop**, then `docker build -t clause-sandbox sandbox` (≈5 min).
+`/api/sandbox` says whether it is ready. `SANDBOX_NETWORK=none` in `.env` cuts the container's internet access.
+The legal review itself stays read-only and grounded; code output is never accepted as a legal source.
+
 ## How a turn works
 
 1. The engine loads the domain config and the session state (`data/<sid>/state.json`), fills parameters from the profile,
@@ -149,14 +162,73 @@ Knowledge is a map, not evidence: the agent uses it to find the right source qui
 
 RIS: OGD API v2.6, law selected by *Gesetzesnummer*, paragraph selected by its ELI path (`/P6/` vs `/P6a/`), version by `Fassung.FassungVom`. Results are cached in `data/ris_cache/` and used when offline.
 
-## Tests
+## Testing (for the team: do this after `git pull`)
+
+Two parts: **A. automatic tests** (2 minutes, tells you if code is broken) and **B. a manual walk-through on the sample
+contract** (15 minutes, tells you if the app works as a user sees it). Report what you find in the group chat with the
+step number and a screenshot.
+
+### Setup once (after `git pull`)
+
+```powershell
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt        # new packages, if any
+```
+
+1. **Docker Desktop**: install and start it (code interpreter). Check: `docker info` prints a version.
+2. **Build the sandbox image** (≈ 5 min, once): `docker build -t clause-sandbox sandbox`
+3. **OpenAI key** (only for the document library, embeddings `text-embedding-3-large`): in the app, Settings → *OpenAI API key*,
+   or `OPENAI_API_KEY=...` in `.env`. Never commit it. Ask the owner for the demo key.
+4. **Prepare the demo** (builds the sample contract, loads the EU Directive into the library, warms the law cache):
+   `.\.venv\Scripts\python.exe demo\setup_demo.py`
+5. **Sign in** to Claude (`scripts\claude_login.py`) or ChatGPT (Settings → Connect ChatGPT). Start the server in your own
+   terminal: `.\.venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8765 --reload`
+
+### A. Automatic tests
 
 ```powershell
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
 
-`tests/test_core.py`: RIS fetch (MRG § 1, KSchG § 6 vs § 6a, ABGB § 879 vs § 879a, historic version), clause→paragraph mapping verified against RIS text, Abs./Z. checks, web citations, missing-parameter → search → question loop, citation rejection/refusal, partial update, second domain.
-`tests/test_rag.py`: library ingest of a 60-page PDF, hybrid search hit on the right page, ±5 window, widening 5→10→20, RRF formula, delete.
+**Expected: `Ran 53 tests ... OK`** (takes 20–40 s; the law tests need internet once, afterwards they use `data/ris_cache`).
+A test that says *skipped* is fine (e.g. the Docker test when Docker is off). `FAIL` or `ERROR` is not: copy the
+output and send it. One file at a time: `... -m unittest tests.test_lawyer -v`.
+
+| Test file | What it proves |
+|---|---|
+| `tests/test_core.py` (19) | RIS fetch for the right paragraph and date (KSchG § 6 vs § 6a, ABGB § 879), clause rules checked against the law text, Abs./Z. checks, citations rejected when not fetched, refusal without sources, one question per turn, partial update when a fact changes, profile learning, a second domain by config only |
+| `tests/test_workspace.py` (11) | Harness: skills and knowledge notes in the agent's folder, law library per contract date, whole-contract review without a pasted clause, file citations verbatim on the right page, clause-focused turns change only that clause, agent-proposed facts, profile stored as clean options |
+| `tests/test_support.py` (4) | Support check: an unsupported claim is removed, partial support is marked, a failed check keeps results and says so |
+| `tests/test_lawyer.py` (9) | Lawyer review: request with notary, autosave, approve/reject/edit flags, AI chat with verified sources, AI-drafted contract report and "Check this draft", verified PDF, **final contract** (Word edited in place, signature table kept, no stamp/notes) |
+| `tests/test_sandbox.py` (3) | Code interpreter: inputs prepared, outputs offered, no path escape, a real run in Docker as a non-root user |
+| `tests/test_rag.py` (4) | Library: ingest a 60-page PDF, hybrid search, ±5 page window widening, RRF formula, delete |
+| `tests/test_smoke.py` (2), `tests/test_settings.py` (1) | Upload and search API; settings and key controls |
+
+### B. Manual walk-through (sample files in `demo/`)
+
+Sample contract: `demo/FitLife_Membership_Agreement.docx` (a fictional gym contract with **7 planted problems**).
+Follow `demo/DEMO_SCRIPT.md` for the full story; the checklist below is what must work.
+
+| # | Do | Expected |
+|---|---|---|
+| 1 | Open `http://127.0.0.1:8765/`, **New conversation**, upload the contract, write `Review this contract.` | After 1½–3 min: the contract opens with **7 numbered highlights** (4.3, 5.2, 5.4, 6.2, 7.2, 9.1, 9.2) and a list on top. No question asked (or one: "private person?" → answer *Yes*) |
+| 2 | Hover a highlight | Card with the problem and the law quote. Click a green **RIS** tag: ris.bka.gv.at opens |
+| 3 | **☰ Show report** | Report; every line has source tags. Some may say *partly supported* (the support check) |
+| 4 | Click highlight **5.2**, press **Suggest a fair version** | ≈ 20 s later: old words struck through in red, new wording in green. Report and other flags unchanged |
+| 5 | Click **9.1**, ask `Is this also unfair under EU law?` | Answer cites the **EU Directive 93/13/EEC, page 5** (library) next to KSchG § 6 Abs. 2 Z 7 (RIS). Needs step 3 of the setup |
+| 6 | **⚖ Ask a lawyer** → notary **No** → a message → Send | Button says *⏳ Waiting for a lawyer* |
+| 7 | Open `http://127.0.0.1:8765/lawyer`, click the case | Three columns: cases, AI chat, contract with the flags. The customer's message is shown |
+| 8 | Click flag **4.3**, rewrite the wording, **Save wording**; click **5.2** → **✓ Approve flag** | Flag turns into a red/green redline; the progress bar counts |
+| 9 | Ask the lawyer-side AI `Is clause 7.2 really void?` | Answer with numbered RIS sources |
+| 10 | Enter your name, **Approve & sign** (if it warns about unchanged flags, click again) | Case moves to *Decided* |
+| 11 | Back in the customer tab (≤ 15 s) | Button turns to **✓ Verified by …**. Click it: **Final contract (PDF)**, **Word**, **Lawyer's report** |
+| 12 | Open the final contract | Only the contract, clause 4.3 with the lawyer's wording, **signature lines at the end**, no stamp, notes or sources. The Word file opens in Word with the original layout |
+| 13 | In the chat: `Put this logo at the top and give me the contract as PDF: https://www.python.org/static/img/python-logo.png` | A download appears in the reply (PDF and Word) with the logo above the title |
+| 14 | New conversation, `I would like to have a house rental agreement`, answer the questions | One question at a time; then a draft with source tags. **⚖ Ask a lawyer** → in `/lawyer` the case opens as *Draft & flags*; **AI report** shows open placeholders, facts used, legal basis; **Check this draft** adds flags |
+
+Things to try to break it: upload a PDF instead of the Word file, a contract with no problems, a scanned PDF, an empty
+message, two uploads, switching DE/EN, reloading the page in the middle of a lawyer review (work is autosaved).
+Known limits: a PDF upload can't be edited in place, so its final contract is rebuilt from text; the lawyer page has
+no login (localhost only); cases and the library are stored per computer in `data/`.
 
 ## Library RAG (copied from the Bubble Local RAG)
 

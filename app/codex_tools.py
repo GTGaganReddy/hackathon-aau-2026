@@ -18,8 +18,7 @@ from dotenv import load_dotenv  # noqa: E402
 load_dotenv(ROOT / ".env")  # CLIs do not always forward the app's environment to MCP servers
 
 from mcp.server.mcpserver import MCPServer  # noqa: E402
-from app import evidence  # noqa: E402
-from app.agent import run_python  # noqa: E402
+from app import evidence, sandbox  # noqa: E402
 from app.domain import load_domain, load_state  # noqa: E402
 from app.rag.index import RagIndex, WindowTracker, next_radius  # noqa: E402
 from app.services import BubbleAnalysis, fetch_official_page, fetch_ris as ris_lookup, merge_search_results  # noqa: E402
@@ -114,9 +113,18 @@ def main() -> None:
                 files.append((doc["filename"], Path(doc["path"]).read_bytes()))
         return await analysis.analyze(question, files)
 
-    @server.tool(description="Analyze up to five selected files with Python in an offline, read-only Docker container.")
-    async def run_python_analysis(code: str, file_ids: list[str]) -> dict:
-        return await run_python(store, sid, code, file_ids)
+    @server.tool(description="Code interpreter: run Python (language='python') or bash (language='bash') in an isolated "
+                             "Linux sandbox with internet access. /work/inputs/ holds the uploaded originals under their "
+                             "own names (inputs/final/ the approved final contract, if any). Write every file the user "
+                             "should get to /work/out/ (it is offered for download in the chat). Files persist between "
+                             "calls. Available: LibreOffice (soffice --headless --convert-to pdf|docx --outdir out "
+                             "inputs/<file>), python-docx, PyMuPDF (fitz), pdf2docx, Pillow, requests, pandas, openpyxl, "
+                             "reportlab, curl. Returns stdout, stderr and the files that changed.")
+    async def run_code(code: str, language: str = "python") -> dict:
+        result = await sandbox.run_code(root, sid, code, language)
+        evidence.log(root, sid, run_id, {"type": "code", "language": language, "exit": result.get("exit_code"),
+                                         "files": result.get("files_changed", []), "error": result.get("error")})
+        return result
 
     server.run(transport="stdio")
 

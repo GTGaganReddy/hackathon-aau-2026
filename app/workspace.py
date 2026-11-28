@@ -52,6 +52,10 @@ Start here, then open only what the task needs.
 
 Use Grep, Glob and Read as often as you need. Use the MCP tools for what is not in this folder
 (RIS law text, official web pages, the document library, asking the user).
+
+To make or change files (convert Word/PDF, edit a document, add a logo, build a table) use the `run_code` tool:
+it runs Python or bash in a sandbox where /work/inputs/ holds the original uploads and /work/out/ is where results
+for the user go. This folder here is read-only; the sandbox is where you work on files.
 """
 
 

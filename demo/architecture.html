@@ -1,0 +1,187 @@
+<!doctype html><html><head><meta charset=utf-8><style>
+@import url('https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600&family=IBM+Plex+Mono:wght@400;500&display=swap');
+
+body{font-family:'IBM Plex Sans','Segoe UI',Arial,sans-serif;}
+
+:root{--bg:#ffffff;--panel:#ffffff;--ink:#0f1b2d;--muted:#3d4a5c;--line:#8a97a8;--soft:#eef2f7;
+--accent:#8a5d00;--accent-soft:#fff4d6;--ris:#1e6b3d;--law:#7a1c2b;}
+body{margin:0;background:#fff;}
+.wrap{padding:24px;}
+
+.box{fill:#fff;stroke:#8a97a8;stroke-width:1.6}
+.box-soft{fill:#eef2f7;stroke:#8a97a8;stroke-width:1.2}
+.box-gold{fill:#fff4d6;stroke:#8a5d00;stroke-width:2.2}
+.box-law{fill:#fff;stroke:#7a1c2b;stroke-width:2}
+.box-dash{fill:#fff;stroke:#5f6f84;stroke-width:1.3;stroke-dasharray:5 4}
+.t-title{font:600 15px 'IBM Plex Sans',Arial,sans-serif;fill:#0f1b2d}
+.t-sub{font:400 13px 'IBM Plex Sans',Arial,sans-serif;fill:#3d4a5c}
+.t-mono{font:500 12.5px 'IBM Plex Mono',Consolas,monospace;fill:#0f1b2d}
+.t-edge{font:500 12px 'IBM Plex Mono',Consolas,monospace;fill:#3d4a5c}
+.t-gold{font:600 12.5px 'IBM Plex Mono',Consolas,monospace;fill:#8a5d00}
+.t-ris{font:600 12px 'IBM Plex Mono',Consolas,monospace;fill:#1e6b3d}
+.t-law{font:600 12px 'IBM Plex Mono',Consolas,monospace;fill:#7a1c2b}
+.edge{stroke:#0f1b2d;stroke-width:1.7;fill:none}
+.edge-gold{stroke:#8a5d00;stroke-width:2.8;fill:none}
+.edge-dash{stroke:#5f6f84;stroke-width:1.5;fill:none;stroke-dasharray:5 4}
+.head{fill:#0f1b2d}.head-gold{fill:#8a5d00}.head-dash{fill:#5f6f84}.tick{fill:#8a5d00}
+</style></head><body><div class=wrap><svg class="arch" width="1260" height="730" viewBox="0 0 1260 730" role="img" aria-label="Clause Studio architecture. Customers use the browser app and lawyers the Counsel desk; both talk to the engine. The engine builds the prompt from the domain config and runs Claude Code or Codex with the user's own login. The model reads a read-only harness with skills, knowledge, a law library and the uploads, and calls a tool server that fetches from RIS, the library RAG, allowlisted official websites and a local Docker code interpreter. Every retrieved source is logged; the engine checks each citation against that log, a second model call without tools checks that each quote supports its claim, and only then does the document go back.">
+        <defs>
+          <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head"/></marker>
+          <marker id="ahg" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-gold"/></marker>
+          <marker id="ahd" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" class="head-dash"/></marker>
+        </defs>
+
+        <!-- ===== Domain config (top, feeds the engine) ===== -->
+        <rect class="box-soft" x="280" y="18" width="240" height="70" rx="10"/>
+        <text class="t-title" x="296" y="42">Domain config</text>
+        <text class="t-mono" x="296" y="61">domains/*.json</text>
+        <text class="t-sub" x="296" y="78">facts · sources · report template</text>
+        <line class="edge" x1="400" y1="88" x2="400" y2="136" marker-end="url(#ah)"/>
+        <text class="t-edge" x="408" y="117">schema</text>
+
+        <!-- ===== Harness workspace (top, read by the model) ===== -->
+        <rect class="box-soft" x="640" y="10" width="230" height="96" rx="10"/>
+        <text class="t-title" x="656" y="33">Harness</text>
+        <text class="t-mono" x="656" y="51">read-only · app/workspace.py</text>
+        <text class="t-sub" x="656" y="70">skills (SKILL.md) · knowledge notes</text>
+        <text class="t-sub" x="656" y="87">law library · contract pages · index</text>
+        <line class="edge" x1="755" y1="106" x2="755" y2="136" marker-end="url(#ah)"/>
+        <text class="t-edge" x="763" y="125">opens only what it needs</text>
+        <line class="edge" x1="520" y1="44" x2="636" y2="44" marker-end="url(#ah)"/>
+        <text class="t-edge" x="530" y="36">builds per turn</text>
+
+        <!-- ===== Browser UI (left) ===== -->
+        <rect class="box" x="20" y="140" width="190" height="300" rx="12"/>
+        <text class="t-title" x="36" y="166">Customer app</text>
+        <text class="t-mono" x="36" y="184">static/ · /</text>
+        <line x1="36" y1="196" x2="194" y2="196" stroke="var(--line)"/>
+        <text class="t-sub" x="36" y="220">Chat · one question per turn</text>
+        <text class="t-sub" x="36" y="246">Contract with flagged</text>
+        <text class="t-sub" x="36" y="262">clauses: hover · click · fix</text>
+        <text class="t-sub" x="36" y="288">Report with a source tag</text>
+        <text class="t-sub" x="36" y="304">on each line</text>
+        <text class="t-sub" x="36" y="330">Files from the code</text>
+        <text class="t-sub" x="36" y="346">interpreter as downloads</text>
+        <text class="t-sub" x="36" y="372">Ask a lawyer · notary</text>
+        <text class="t-sub" x="36" y="398">Final contract: Word · PDF</text>
+        <text class="t-sub" x="36" y="424">DE / EN · Settings</text>
+
+        <!-- UI <-> engine -->
+        <line class="edge" x1="210" y1="200" x2="276" y2="200" marker-end="url(#ah)"/>
+        <text class="t-edge" x="214" y="192">message</text>
+        <line class="edge" x1="280" y1="330" x2="214" y2="330" marker-end="url(#ah)"/>
+        <text class="t-edge" x="216" y="322">reply</text>
+        <text class="t-edge" x="216" y="348">+ report</text>
+
+        <!-- ===== Counsel desk (lawyer) ===== -->
+        <rect class="box-law" x="20" y="512" width="190" height="122" rx="12"/>
+        <text class="t-title" x="36" y="537">Counsel desk</text>
+        <text class="t-law" x="36" y="555">/lawyer · cases</text>
+        <text class="t-sub" x="36" y="578">approve · reject · edit flags</text>
+        <text class="t-sub" x="36" y="597">AI chat · check AI drafts</text>
+        <text class="t-sub" x="36" y="616">sign → verified PDF</text>
+        <line class="edge" x1="115" y1="444" x2="115" y2="508" marker-end="url(#ah)"/>
+        <text class="t-edge" x="123" y="472">ask a lawyer</text>
+        <text class="t-edge" x="123" y="487">(frozen copy)</text>
+        <polyline class="edge" points="210,573 250,573 250,444" marker-end="url(#ah)"/>
+        <text class="t-edge" x="214" y="592">same agent</text>
+
+        <!-- ===== Engine (center) ===== -->
+        <rect class="box" x="280" y="140" width="240" height="300" rx="12"/>
+        <text class="t-title" x="296" y="166">Engine</text>
+        <text class="t-mono" x="296" y="184">app/domain.py · main.py</text>
+        <line x1="296" y1="196" x2="504" y2="196" stroke="var(--line)"/>
+        <text class="t-sub" x="296" y="218">facts from message + profile,</text>
+        <text class="t-sub" x="296" y="234">only from allowed sources</text>
+        <text class="t-sub" x="296" y="256">missing? search once, then ask</text>
+        <circle class="tick" cx="300" cy="279" r="3.5"/>
+        <text class="t-gold" x="310" y="283">verify every citation</text>
+        <circle class="tick" cx="300" cy="301" r="3.5"/>
+        <text class="t-gold" x="310" y="305">support check (no tools)</text>
+        <circle class="tick" cx="300" cy="323" r="3.5"/>
+        <text class="t-gold" x="310" y="327">drop uncited claims / refuse</text>
+        <text class="t-sub" x="296" y="353">flagged clauses: exact wording</text>
+        <text class="t-sub" x="296" y="369">changed fact → redo only the</text>
+        <text class="t-sub" x="296" y="385">sections that depend on it</text>
+        <text class="t-sub" x="296" y="409">render document + PDF; final</text>
+        <text class="t-sub" x="296" y="425">contract edits the original .docx</text>
+
+        <!-- ===== Profile (below engine) ===== -->
+        <rect class="box-soft" x="370" y="512" width="150" height="62" rx="10"/>
+        <text class="t-title" x="386" y="536">Profile memory</text>
+        <text class="t-mono" x="386" y="557">data/profile.json</text>
+        <line class="edge" x1="445" y1="444" x2="445" y2="508" marker-end="url(#ah)" marker-start="url(#ah)"/>
+        <text class="t-edge" x="453" y="480">learn · prefill</text>
+
+        <!-- ===== Model runner (right of engine) ===== -->
+        <rect class="box" x="640" y="140" width="230" height="100" rx="12"/>
+        <text class="t-title" x="656" y="166">Model runner</text>
+        <text class="t-mono" x="656" y="186">claude -p  ·  codex exec</text>
+        <text class="t-sub" x="656" y="206">your own Claude / ChatGPT login</text>
+        <text class="t-sub" x="656" y="224">Read/Grep/Glob + MCP, no shell</text>
+
+        <!-- engine <-> runner -->
+        <line class="edge" x1="520" y1="172" x2="636" y2="172" marker-end="url(#ah)"/>
+        <text class="t-edge" x="530" y="164">prompt + facts</text>
+        <line class="edge" x1="640" y1="216" x2="524" y2="216" marker-end="url(#ah)"/>
+        <text class="t-edge" x="530" y="236">answer JSON:</text>
+        <text class="t-edge" x="530" y="251">facts, sections,</text>
+        <text class="t-edge" x="530" y="266">findings, citations</text>
+
+        <!-- runner -> tool server -->
+        <line class="edge" x1="755" y1="240" x2="755" y2="296" marker-end="url(#ah)"/>
+        <text class="t-edge" x="763" y="272">MCP tool calls (stdio)</text>
+
+        <!-- ===== Tool server ===== -->
+        <rect class="box" x="640" y="300" width="230" height="262" rx="12"/>
+        <text class="t-title" x="656" y="324">Tool server</text>
+        <text class="t-mono" x="656" y="342">app/codex_tools.py</text>
+        <line x1="656" y1="352" x2="854" y2="352" stroke="var(--line)"/>
+        <text class="t-mono" x="656" y="381">fetch_ris</text>
+        <text class="t-mono" x="656" y="426">search_chunks</text>
+        <text class="t-mono" x="656" y="442">open_file_page</text>
+        <text class="t-mono" x="656" y="481">web_fetch</text>
+        <text class="t-mono" x="656" y="521">run_code</text>
+        <text class="t-sub" x="656" y="548">ask_user · remember</text>
+
+        <!-- ===== Sources (right) ===== -->
+        <rect class="box" x="980" y="352" width="240" height="50" rx="10"/>
+        <text class="t-title" x="996" y="374">RIS OGD API v2.6</text>
+        <text class="t-ris" x="996" y="392">Datenquelle: RIS · cached</text>
+
+        <rect class="box" x="980" y="408" width="240" height="50" rx="10"/>
+        <text class="t-title" x="996" y="429">Library RAG + uploads</text>
+        <text class="t-sub" x="996" y="447">Qdrant + FTS5 · RRF · 3-large</text>
+
+        <rect class="box" x="980" y="464" width="240" height="38" rx="10"/>
+        <text class="t-title" x="996" y="488">Official websites</text>
+        <text class="t-sub" x="1156" y="488">allowlist</text>
+
+        <rect class="box" x="980" y="508" width="240" height="50" rx="10"/>
+        <text class="t-title" x="996" y="529">Code interpreter</text>
+        <text class="t-sub" x="996" y="547">local Docker · LibreOffice · Python</text>
+
+        <!-- tools -> sources -->
+        <line class="edge" x1="870" y1="377" x2="976" y2="377" marker-end="url(#ah)"/>
+        <text class="t-edge" x="880" y="370">§ text @ date</text>
+        <line class="edge" x1="870" y1="433" x2="976" y2="433" marker-end="url(#ah)"/>
+        <text class="t-edge" x="880" y="426">hits → pages</text>
+        <line class="edge" x1="870" y1="483" x2="976" y2="483" marker-end="url(#ah)"/>
+        <text class="t-edge" x="880" y="476">https only</text>
+        <line class="edge" x1="870" y1="527" x2="976" y2="527" marker-end="url(#ah)"/>
+        <text class="t-edge" x="880" y="520">files in/out</text>
+
+        <!-- ===== Evidence log + verification path (gold) ===== -->
+        <line class="edge-gold" x1="755" y1="562" x2="755" y2="602" marker-end="url(#ahg)"/>
+        <text class="t-gold" x="765" y="587">logs every retrieved source</text>
+        <rect class="box-gold" x="640" y="606" width="230" height="62" rx="10"/>
+        <text class="t-title" x="656" y="630">Evidence log</text>
+        <text class="t-mono" x="656" y="651">data/&lt;sid&gt;/evidence.jsonl</text>
+        <polyline class="edge-gold" points="640,637 580,637 580,330 524,330" marker-end="url(#ahg)"/>
+        <text class="t-gold" x="572" y="606" text-anchor="end">checked against</text>
+        <text class="t-gold" x="572" y="622" text-anchor="end">the evidence log</text>
+
+        <!-- engine also fetches RIS itself when the contract date changed -->
+        <polyline class="edge-dash" points="520,420 604,420 604,704 1240,704 1240,377 1224,377" marker-end="url(#ahd)"/>
+        <text class="t-edge" x="760" y="696">engine re-fetches § for a corrected date</text>
+      </svg></div></body></html>

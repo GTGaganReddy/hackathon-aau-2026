@@ -15,12 +15,13 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from dotenv import load_dotenv
 
+import time
 import uuid
 from datetime import datetime
 
-from . import cases, evidence, support, workspace
+from . import cases, evidence, sandbox, support, workspace
 from .domain import (apply_result, detect_lang, enrich_blocks, build_prompt, list_domains, load_domain, load_state, merge_parameters, param,
-                     parse_payload, prefill_from_profile, ris_citations_to_fetch, ris_date, save_state,
+                     parse_payload, prefill_from_profile, ris_citations_to_fetch, ris_date, save_state, short_reply,
                      verify_citations)
 from .pdf import render_pdf
 from .runners import run_model, run_plain
@@ -284,6 +285,16 @@ def lawyer_view(case: dict[str, Any]) -> dict[str, Any]:
             "draft_report": cases.draft_report(case) if drafted else None}
 
 
+def session_originals(sid: str) -> list[dict[str, Any]]:
+    out = []
+    for f in store.files(sid):
+        try:
+            out.append({"file_id": f["id"], "filename": f["filename"], "path": store.file(sid, f["id"])["path"]})
+        except KeyError:
+            continue
+    return out
+
+
 def case_originals(case: dict[str, Any]) -> list[dict[str, Any]]:
     """The uploaded files themselves (path on disk), so a Word original can be changed in place."""
     out = []
@@ -366,6 +377,31 @@ def customer_final_contract_docx(sid: str) -> FileResponse:
     return final_contract_file(cases.latest_for_session(DATA, sid), "docx")
 
 
+@app.get("/api/sessions/{sid}/work/out/{rel:path}")
+def work_output(sid: str, rel: str) -> FileResponse:
+    """A file the agent made in the code interpreter."""
+    try:
+        path = sandbox.output_path(DATA, sid, rel)
+    except KeyError as exc:
+        raise HTTPException(404, "File not found") from exc
+    return FileResponse(path, filename=path.name)
+
+
+@app.get("/api/sessions/{sid}/work")
+def work_outputs(sid: str) -> list[dict[str, Any]]:
+    return sandbox.outputs(DATA, sid)
+
+
+_SANDBOX_STATUS: dict[str, Any] = {"at": 0.0, "value": None}
+
+
+@app.get("/api/sandbox")
+def sandbox_status() -> dict[str, Any]:
+    if time.time() - _SANDBOX_STATUS["at"] > 30:
+        _SANDBOX_STATUS.update(at=time.time(), value=sandbox.status())
+    return _SANDBOX_STATUS["value"]
+
+
 @app.get("/lawyer")
 def lawyer_page() -> FileResponse:
     return FileResponse(ROOT / "static" / "lawyer.html")
@@ -428,6 +464,8 @@ async def lawyer_chat(case_id: str, req: LawyerChat) -> dict[str, Any]:
         as_of = ris_date(cfg, state)
         system, prompt = cases.lawyer_prompt(case, as_of, req.message, req.focus)
         run_id = uuid.uuid4().hex
+        sandbox.prepare(DATA, sid, session_originals(sid))
+        started = time.time()
         payload = parse_payload(await run_model(selected_provider(DATA), store, sid, system, prompt, run_id))
         ev = evidence.read(DATA, sid) + workspace.upload_evidence(store, sid) + cases.draft_evidence(case)
         verified, rejected = verify_citations(payload.get("citations") or [], ev, as_of)
@@ -444,7 +482,7 @@ async def lawyer_chat(case_id: str, req: LawyerChat) -> dict[str, Any]:
         steps = [e.get("tool") or e.get("type") for e in evidence.read(DATA, sid, run_id)]
         answer = {"role": "assistant", "text": reply[:6000] or "-",
                   "sources": sources, "unverified": len(rejected) + len(verified) - len(sources),
-                  "suggestion": sug, "steps": len(steps)}
+                  "suggestion": sug, "steps": len(steps), "files": sandbox.outputs(DATA, sid, since=started - 1)}
         chat = cases.add_chat(DATA, case_id, [{"role": "lawyer", "text": req.message, "focus": req.focus}, answer])
         return {"message": chat[-1], "chat": chat}
     except Exception as exc:
@@ -608,6 +646,14 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
     uploads = workspace.upload_evidence(store, sid)  # every uploaded page is in the agent's workspace
     all_evidence = lambda: evidence.read(DATA, sid) + uploads
     workspace.build(store, sid, cfg, state, prefs, state.get("draft"))
+    # code interpreter: the conversation's originals (and an approved final contract) go to /work/inputs
+    approved = cases.latest_for_session(DATA, sid)
+    finals = []
+    if approved and approved["status"] == "approved":
+        for ext in ("pdf", "docx"):
+            finals.append((cases.final_path(DATA, approved["id"], ext), cases.final_filename(approved, ext)))
+    sandbox.prepare(DATA, sid, session_originals(sid), finals)
+    turn_started = time.time()
     retry_note, steps = "", []
     # a selected flagged clause: this turn is about that clause only (the engine enforces it in apply_result)
     selected = next((f for f in (state.get("draft") or {}).get("findings", []) if f.get("n") == focus), None) if focus else None
@@ -616,7 +662,7 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
         system, prompt = build_prompt(cfg, state, mode, message, history, files, prefs, retry_note, lang, doc_text, selected)
         payload = parse_payload(await runner(provider, store, sid, system, prompt, run_id))
         run_evidence = evidence.read(DATA, sid, run_id)
-        steps += [{k: e.get(k) for k in ("type", "query", "hits", "law", "paragraph", "as_of", "file_id", "pages", "question", "tool", "target")
+        steps += [{k: e.get(k) for k in ("type", "query", "hits", "law", "paragraph", "as_of", "file_id", "pages", "question", "tool", "target", "language", "exit", "files", "error")
                    if e.get(k) is not None} for e in run_evidence]
         asked = next((m["text"] for m in reversed(history) if m["role"] == "assistant"), "")
         merged = merge_parameters(cfg, state, payload, all_evidence(), message, asked)
@@ -657,6 +703,13 @@ async def run_turn(sid: str, message: str, mode: str, domain_id: str | None, pro
                                  f"Learned from a conversation on {datetime.now().date().isoformat()}")
             learned.append(spec["profile_key"])
     response["learned"] = learned
+    # files the agent made in the sandbox this turn are offered for download with the reply
+    response["files"] = sandbox.outputs(DATA, sid, since=turn_started - 1)
+    if response["files"] and response.get("question") and str(payload.get("reply") or "").strip() \
+            and not payload.get("sections") and not payload.get("findings"):
+        # a pure file job (convert, add a logo, ...): answer it; the review's open question can wait for a review
+        response.update(reply=short_reply(str(payload["reply"]), lang or detect_lang(message), True, max_sentences=3),
+                        question=None)
     response["proposed_parameters"] = {k: v for k, v in state["params"].items() if v.get("proposed")}
     state["mode"] = mode
     save_state(DATA, sid, state)

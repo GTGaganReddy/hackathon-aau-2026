@@ -619,6 +619,17 @@ function updateMode() {
   $('mode-label').textContent = t(state.mode === 'create' ? 'create' : 'review');
   if (state.status && state.status.mode !== state.mode) { hideChecklist(); state.status = null; }
 }
+function fileSize(n) { return n > 1048576 ? `${(n / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(n / 1024))} KB`; }
+function appendFiles(bubble, files) {  // files the agent made in the code interpreter this turn
+  if (!bubble || !files.length) return;
+  const box = h('div', 'msg-files');
+  for (const f of files) {
+    const a = h('a', 'msg-file'); a.href = f.url; a.target = '_blank'; a.rel = 'noopener';
+    a.append(h('span', 'msg-file-icon', '↓'), h('span', 'msg-file-name', f.name), h('small', '', fileSize(f.size)));
+    box.appendChild(a);
+  }
+  bubble.appendChild(box);
+}
 async function send() {
   if (state.sending) return;  // Enter must not bypass the disabled send button
   const text = $('message-input').value.trim();
@@ -643,7 +654,9 @@ async function send() {
     stopThinking();  // the answer takes the thinking bubble's place
     // a draft lives on the right: keep the chat short, sources are in the document
     const hasDraft = (result.blocks || []).length > 0;
-    const bubble = appendMessage('assistant', result.reply || result.question || 'Draft ready.', hasDraft ? [] : (result.citations || []));
+    const bubble = appendMessage('assistant', result.reply || result.question || 'Draft ready.',
+      (result.answer_citations || []).length ? result.answer_citations : hasDraft ? [] : (result.citations || []));
+    appendFiles(bubble, result.files || []);
     if (hasDraft) {
       const msgs = $('messages').querySelectorAll('.message.assistant');
       const link = h('button', 'cite cite-button', state.lang === 'de' ? '→ Dokument anzeigen' : '→ Show document');

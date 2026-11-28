@@ -246,7 +246,14 @@ def build_prompt(cfg: dict[str, Any], state: dict[str, Any], mode: str, message:
         "(selected_finding.quote) and nothing around them, so the sentence still reads correctly in the contract, in the "
         "contract's language\", \"note\": \"one sentence: what changed and why\", \"cite\": [law cite ids]}]. "
         "Change only that wording; keep the rest of the clause as it is. 'reply' says in one or two sentences "
-        "what you changed. If they only ask a question about it, answer in 'reply' and return no revisions.\n"
+        "what you changed. If they only ask a question about it, answer in 'reply', return no revisions, and put the sources the answer relies on in 'citations' with exact quotes (RIS, or a library or contract page you opened): they are shown under your answer.\n"
+        "19. CODE INTERPRETER: run_code runs Python or bash in an isolated sandbox with internet access. "
+        "/work/inputs/ holds the uploaded originals under their own names (inputs/final/ the lawyer-approved final "
+        "contract, if any). Use it for any file work the user asks for: converting Word/PDF (soffice --headless "
+        "--convert-to pdf --outdir out inputs/<file>; pdf2docx for PDF to Word), editing documents with python-docx, "
+        "adding a logo or image (download only from the link the user gives or the company's own website), tables, "
+        "charts. Save every result the user should get in /work/out/: the app offers those files for download, so say "
+        "in 'reply' what you made. A pure file task needs no sections. Never use code output as a legal source.\n"
         "12. current_draft is the document the user sees on the right and can download as PDF. When they ask to change, "
         "improve, shorten, translate or rephrase it, return the revised sections (same section ids). To keep a sourced "
         "statement you may reuse its existing cite id from current_draft.citations; new legal statements need new fetched sources.\n"
@@ -601,6 +608,8 @@ def apply_result(cfg: dict[str, Any], state: dict[str, Any], mode: str, payload:
     as_of = ris_date(cfg, state) if cfg.get("ris_date_parameter") in state["params"] else None
     verified, rejected = verify_citations(payload.get("citations") or [], evidence, as_of)
     response["rejected_citations"] = rejected
+    if selected:  # an answer about one clause carries its own sources (shown under the chat reply)
+        response["answer_citations"] = [c for c in verified.values() if c.get("quote_verified")]
 
     # clause-rule mappings: verified only against fetched RIS text
     rules = candidate_rules(cfg, [str(state["params"].get("clause_text", {}).get("value", "")), message, doc_text])

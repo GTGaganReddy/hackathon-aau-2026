@@ -285,6 +285,11 @@ function chatMessage(m) {
   el.append(m.text || '');
   if (m.role === 'assistant') {
     if ((m.sources || []).length) { const s = h('div', 'sources'); m.sources.forEach((c, i) => { const l = lawLine(c, 'src'); l.prepend(`[${i + 1}] `); s.appendChild(l); }); el.appendChild(s); }
+    if ((m.files || []).length) {
+      const s = h('div', 'sources');
+      for (const f of m.files) { const a = h('a', '', `↓ ${f.name}`); a.href = f.url; a.target = '_blank'; a.rel = 'noopener'; const l = h('div', 'src'); l.appendChild(a); s.appendChild(l); }
+      el.appendChild(s);
+    }
     if (m.unverified) el.appendChild(h('div', 'unverified', `${m.unverified} source${m.unverified === 1 ? '' : 's'} could not be verified and ${m.unverified === 1 ? 'is' : 'are'} not shown.`));
     if (m.suggestion) {
       const f = findings().find(x => x.n === m.suggestion.n);

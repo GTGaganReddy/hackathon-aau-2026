@@ -15,6 +15,18 @@ from app.store import Store
 
 class WorkspaceSmokeTests(unittest.TestCase):
     def test_upload_search_and_page_window(self):
+        import app.main as main
+
+        class EmptyLibrary:  # the session's own search is under test, not the shared document library
+            def search(self, *args, **kwargs):
+                return []
+
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        for p in (patch.object(main, "DATA", Path(tmp.name)), patch.object(main, "store", Store(Path(tmp.name))),
+                  patch.object(main, "RagIndex", EmptyLibrary)):
+            p.start()
+            self.addCleanup(p.stop)
         client = TestClient(app)
         sid = client.post("/api/sessions").json()["id"]
         pdf = fitz.open()
