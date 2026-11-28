@@ -25,8 +25,8 @@ const I18N = [
   ['#open-sources', '☷ Sources', '☷ Quellen'],
 ];
 const T = {
-  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', working: 'Checking sources …', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
-  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', working: 'Prüfe Quellen …', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden', checklistTitle: 'Angaben:', askingNow: 'Wird gerade erfragt', allCollected: 'Alle Kriterien erfüllt' },
+  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', thinking: ['Reading your question…', 'Searching your document…', 'Reading the law in RIS…', 'Checking the sources…', 'Writing the answer…'], waiting: 'Waiting for the answer…', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
+  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', thinking: ['Lese Ihre Frage…', 'Durchsuche Ihr Dokument…', 'Lese das Gesetz im RIS…', 'Prüfe die Quellen…', 'Formuliere die Antwort…'], waiting: 'Warte auf die Antwort…', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden', checklistTitle: 'Angaben:', askingNow: 'Wird gerade erfragt', allCollected: 'Alle Kriterien erfüllt' },
 };
 // German checklist labels (the API only returns the English label); unknown names fall back to the API label
 const LABEL_DE = {
@@ -136,6 +136,24 @@ async function relabelTray() {  // language switch: same tray, new labels, no an
   const tray = state.tray, status = state.status;
   if (!tray || !status) return;
   try { const content = await trayContent(status.result, status.mode); if (state.tray === tray) tray.querySelector('.reply-tray-body').replaceChildren(...content); } catch {}
+}
+// ---- thinking state: animated bubble with rotating messages while the answer is prepared (10–30 s)
+function startThinking() {
+  const bubble = h('div', 'message thinking'); bubble.setAttribute('role', 'status');
+  const dots = h('span', 'thinking-dots'); dots.setAttribute('aria-hidden', 'true'); dots.append(h('span'), h('span'), h('span'));
+  const label = h('span', 'thinking-text'); bubble.append(dots, label);
+  $('messages').appendChild(bubble); $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+  // pipeline order; the document step only when a file is uploaded; afterwards loop over the last three
+  const hasFile = state.files.length > 0;
+  const lines = () => t('thinking').filter((_, i) => i !== 1 || hasFile);  // re-read each tick: follows a language switch
+  let n = 0;
+  const text = () => { const l = lines(); return n < l.length ? l[n] : l.slice(-3)[(n - l.length) % 3]; };
+  label.textContent = text();
+  const timer = setInterval(() => {
+    n++; label.classList.add('fade');
+    setTimeout(() => { label.textContent = text(); label.classList.remove('fade'); }, 250);
+  }, 3500);
+  return () => { clearInterval(timer); bubble.remove(); };
 }
 function appendMessage(role, text, citations = []) {
   $('welcome').classList.add('hidden');
@@ -320,6 +338,7 @@ function updateMode() {
   if (state.status && state.status.mode !== state.mode) { hideChecklist(); state.status = null; }
 }
 async function send() {
+  if (state.sending) return;  // Enter must not bypass the disabled send button
   const text = $('message-input').value.trim();
   if (!text || !state.sid) return;
   $('message-input').value = '';
@@ -329,14 +348,17 @@ async function send() {
     item.title = text.slice(0, 34); renderSessionList();
     localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions));
   }
-  $('send').disabled = true; state.tray?.classList.add('busy');
+  state.sending = true; state.tray?.classList.add('busy');
+  const sendButton = $('send'), sendTitle = sendButton.title;
+  sendButton.disabled = true; sendButton.title = t('waiting');
   const sid = state.sid;
-  const working = h('div', 'message system', t('working')); $('messages').appendChild(working);
+  const stopThinking = startThinking();
   try {
     const result = await api(`/api/sessions/${state.sid}/chat`, {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ message: text, mode: state.mode, domain: $('domain-select').value || null, lang: state.lang }),
     });
+    stopThinking();  // the answer takes the thinking bubble's place
     // a draft lives on the right: keep the chat short, sources are in the document
     const hasDraft = (result.blocks || []).length > 0;
     const bubble = appendMessage('assistant', result.reply || result.question || 'Draft ready.', hasDraft ? [] : (result.citations || []));
@@ -357,8 +379,11 @@ async function send() {
       }
     }
     state.preferences = (await api(`/api/sessions/${state.sid}`)).preferences;
-  } catch (error) { appendMessage('system', error.message); }
-  finally { $('send').disabled = false; state.tray?.classList.remove('busy'); working.remove(); }
+  } catch (error) { stopThinking(); appendMessage('system', error.message); }
+  finally {
+    stopThinking(); state.sending = false;
+    sendButton.disabled = false; sendButton.title = sendTitle; state.tray?.classList.remove('busy');
+  }
 }
 function openDrawer(tab) {
   state.tab = tab;
