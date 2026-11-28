@@ -569,20 +569,6 @@ def draft_pdf(sid: str) -> FileResponse:
         raise fail(exc) from exc
 
 
-VERIFY_MOCK_SECONDS = 3.0  # mock delay for the Verify button until the real check (behind login) exists
-
-
-@app.post("/api/sessions/{sid}/verify")
-async def verify(sid: str) -> dict[str, Any]:
-    """Mock for the Verify button: waits, then answers that verification is not available yet."""
-    try:
-        store.require_session(sid)
-    except Exception as exc:
-        raise fail(exc) from exc
-    await asyncio.sleep(VERIFY_MOCK_SECONDS)  # non-blocking: other requests keep being served
-    return {"status": "mock", "verified": None, "message": "Verification is not available yet; it needs login."}
-
-
 @app.put("/api/sessions/{sid}/preferences")
 def set_preference(sid: str, req: PreferenceRequest) -> dict[str, str]:
     try:

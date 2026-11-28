@@ -22,8 +22,6 @@ const I18N = [
   ['#empty-document h3', 'A space for the work itself', 'Platz für das Ergebnis'],
   ['#empty-document p', 'Upload a contract to inspect it here. A new draft will appear as a PDF when it is ready.', 'Laden Sie einen Vertrag hoch, um ihn hier anzusehen. Der Bericht erscheint hier als PDF.'],
   ['#download', '↓ Download PDF', '↓ PDF herunterladen'],
-  ['#verify .btn-label', 'Verify', 'Verifizieren'],
-  ['#verify', 'Verify this draft (preview: the real check comes with login)', 'Diesen Entwurf verifizieren (Vorschau: die echte Prüfung kommt mit der Anmeldung)', 'title'],
 ];
 const T = {
   en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', thinking: ['Reading your question…', 'Searching your document…', 'Reading the law in RIS…', 'Checking the sources…', 'Writing the answer…'], waiting: 'Waiting for the answer…', newConversation: 'New conversation', rename: 'Rename', delete: 'Delete', deleteConfirm: 'Delete from list?', yes: 'Yes', no: 'No', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
@@ -899,15 +897,6 @@ $('message-input').onkeydown = e => { if (e.key === 'Enter' && !e.shiftKey) { e.
 $('file-input').onchange = e => upload(e.target.files[0]);
 $('stage-file-input').onchange = e => upload(e.target.files[0]);
 $('open-workspace').onclick = () => openDrawer('sources');
-// Verify: mock until login exists; the backend waits ~3 s and answers {status: 'mock'}. The button spins meanwhile.
-async function verifyDocument(sid) { return api(`/api/sessions/${sid}/verify`, { method: 'POST' }); }
-$('verify').onclick = async () => {
-  const btn = $('verify');
-  if (btn.getAttribute('aria-busy') === 'true' || !state.sid) return;
-  btn.disabled = true; btn.setAttribute('aria-busy', 'true');
-  try { await verifyDocument(state.sid); } catch (error) { appendMessage('system', error.message); }
-  finally { btn.disabled = false; btn.setAttribute('aria-busy', 'false'); }
-};
 $('open-sources').onclick = () => {
   state.showSources = !state.showSources;
   try { localStorage.setItem('clause-studio-show-sources', state.showSources ? '1' : '0'); } catch {}
