@@ -25,8 +25,15 @@ const I18N = [
   ['#open-sources', '☷ Sources', '☷ Quellen'],
 ];
 const T = {
-  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', working: 'Checking sources …', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure' },
-  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', working: 'Prüfe Quellen …', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden' },
+  en: { review: 'Review mode', create: 'Create mode', missing: 'missing – asked', rejected: 'citation(s) rejected (source not retrieved)', removed: 'uncited statement(s) removed', changed: 'Changed', updated: 'updated', steps: 'Steps', working: 'Checking sources …', ready: 'Agent ready', connect: 'Connect an agent', pinpoint: 'reference not found in RIS structure', checklistTitle: 'Details:', askingNow: 'Being asked now', allCollected: 'All criteria met' },
+  de: { review: 'Prüfmodus', create: 'Erstellmodus', missing: 'fehlt – nachgefragt', rejected: 'Zitat(e) verworfen (Quelle nicht abgerufen)', removed: 'unbelegte Aussage(n) entfernt', changed: 'Geändert', updated: 'aktualisiert', steps: 'Schritte', working: 'Prüfe Quellen …', ready: 'Agent bereit', connect: 'Agent verbinden', pinpoint: 'Fundstelle nicht in der RIS-Struktur gefunden', checklistTitle: 'Angaben:', askingNow: 'Wird gerade erfragt', allCollected: 'Alle Kriterien erfüllt' },
+};
+// German checklist labels (the API only returns the English label); unknown names fall back to the API label
+const LABEL_DE = {
+  contract_type: 'Vertragsart', consumer_status: 'Privatperson', contract_date: 'Abschlussdatum', clause_text: 'Zu prüfende Klausel',
+  counterparty: 'Vertragspartner', parties: 'Vertragsparteien', subject: 'Vertragsgegenstand', price: 'Preis', start_date: 'Beginn',
+  event_name: 'Name der Veranstaltung', municipality: 'Gemeinde', event_date: 'Datum', expected_attendees: 'Erwartete Besucher',
+  venue_type: 'Veranstaltungsort', alcohol_served: 'Alkoholausschank', amplified_music: 'Verstärkte Musik',
 };
 function t(key) { return T[state.lang][key]; }
 function applyLang() {
@@ -78,6 +85,58 @@ function appendFacts(result) {
   for (const n of notes) box.appendChild(h('div', /rejected|removed|not_|verworfen|entfernt|nicht in der/.test(n) ? 'warn' : '', n));
   el.appendChild(box);
 }
+// ---- progress checklist: a tray that drops out of the latest agent reply while required details are missing
+const domainCache = {};
+function domainInfo(id) {
+  return domainCache[id] ||= api(`/api/domains/${encodeURIComponent(id)}`).catch(e => { delete domainCache[id]; throw e; });
+}
+function friendlyLabel(p) {
+  if (state.lang === 'de' && LABEL_DE[p.name]) return LABEL_DE[p.name];
+  return String(p.label || '').replace(/\s*\([^)]*\)/g, '').trim() || p.label;  // "Start date (YYYY-MM-DD)" -> "Start date"
+}
+async function trayContent(result, mode) {
+  const missing = result.missing || [];
+  if (!missing.length) return [h('span', 'check-item done', '✓ ' + t('allCollected'))];
+  const info = await domainInfo(result.domain);  // no labels -> throws -> no tray (never show technical names)
+  const items = info.parameters.filter(p => (p.required_in || []).includes(mode) || missing.includes(p.name));
+  const done = items.filter(p => !missing.includes(p.name));
+  const open = missing.map(name => items.find(p => p.name === name)).filter(Boolean);  // missing[0] = asked now
+  return [h('span', 'checklist-title', t('checklistTitle')),
+    ...done.map(p => h('span', 'check-item done', '✓ ' + friendlyLabel(p))),
+    ...open.map((p, i) => { const el = h('span', `check-item ${i === 0 ? 'current' : ''}`, '◻ ' + friendlyLabel(p)); if (i === 0) el.title = t('askingNow'); return el; })];
+}
+function openTray(bubble, content) {
+  const tray = h('div', 'reply-tray'), clip = h('div', 'reply-tray-clip'), body = h('div', 'reply-tray-body');
+  tray.setAttribute('aria-live', 'polite'); body.append(...content); clip.appendChild(body); tray.appendChild(clip);
+  bubble.after(tray);
+  requestAnimationFrame(() => requestAnimationFrame(() => tray.classList.add('open')));  // start collapsed, then slide down
+  return tray;
+}
+function closeTray(tray) {
+  if (!tray) return;
+  tray.classList.remove('open', 'busy');  // slide back up, then remove
+  setTimeout(() => tray.remove(), 400);
+}
+let trayRun = 0;
+function hideChecklist() { trayRun++; clearTimeout(state.trayTimer); closeTray(state.tray); state.tray = null; }
+async function renderChecklist(result, bubble, mode = state.mode) {
+  const run = ++trayRun; clearTimeout(state.trayTimer);
+  closeTray(state.tray); state.tray = null;  // the previous reply's tray goes back up
+  const met = !(result.missing || []).length;
+  const alreadyMet = !!state.status?.met;    // later edits after the report don't repeat "all criteria met"
+  state.status = { result, mode, met };
+  if (!bubble || (met && alreadyMet)) return;
+  let content;
+  try { content = await trayContent(result, mode); } catch { return; }
+  if (run !== trayRun) return;  // a newer reply or a reset arrived meanwhile
+  const tray = state.tray = openTray(bubble, content);
+  if (met) state.trayTimer = setTimeout(() => { if (state.tray === tray) { closeTray(tray); state.tray = null; } }, 3000);
+}
+async function relabelTray() {  // language switch: same tray, new labels, no animation
+  const tray = state.tray, status = state.status;
+  if (!tray || !status) return;
+  try { const content = await trayContent(status.result, status.mode); if (state.tray === tray) tray.querySelector('.reply-tray-body').replaceChildren(...content); } catch {}
+}
 function appendMessage(role, text, citations = []) {
   $('welcome').classList.add('hidden');
   // plain text for end users: drop simple markdown (**bold**, # headings) the model may still emit
@@ -100,6 +159,7 @@ function appendMessage(role, text, citations = []) {
   }
   $('messages').appendChild(el);
   $('chat-scroll').scrollTop = $('chat-scroll').scrollHeight;
+  return el;
 }
 async function openCitationPage(fileId, page) {
   let libDoc = null;
@@ -148,6 +208,7 @@ async function loadSession(sid) {
   state.mode = data.mode || (data.draft_url ? 'create' : 'review'); updateMode();
   if (data.domain && [...$('domain-select').options].some(o => o.value === data.domain)) $('domain-select').value = data.domain;
   localStorage.setItem('clause-studio-current', sid);
+  hideChecklist(); state.status = data.draft_url ? { met: true } : null;
   $('messages').replaceChildren();
   $('welcome').classList.toggle('hidden', state.messages.length > 0);
   for (const msg of state.messages) appendMessage(msg.role, msg.text);
@@ -254,7 +315,10 @@ async function upload(file) {
     state.mode = 'review'; updateMode();
   } catch (error) { appendMessage('system', error.message); $('attachment-name').textContent = ''; }
 }
-function updateMode() { $('mode-label').textContent = t(state.mode === 'create' ? 'create' : 'review'); }
+function updateMode() {
+  $('mode-label').textContent = t(state.mode === 'create' ? 'create' : 'review');
+  if (state.status && state.status.mode !== state.mode) { hideChecklist(); state.status = null; }
+}
 async function send() {
   const text = $('message-input').value.trim();
   if (!text || !state.sid) return;
@@ -265,7 +329,8 @@ async function send() {
     item.title = text.slice(0, 34); renderSessionList();
     localStorage.setItem('clause-studio-sessions', JSON.stringify(state.sessions));
   }
-  $('send').disabled = true;
+  $('send').disabled = true; state.tray?.classList.add('busy');
+  const sid = state.sid;
   const working = h('div', 'message system', t('working')); $('messages').appendChild(working);
   try {
     const result = await api(`/api/sessions/${state.sid}/chat`, {
@@ -274,7 +339,7 @@ async function send() {
     });
     // a draft lives on the right: keep the chat short, sources are in the document
     const hasDraft = (result.blocks || []).length > 0;
-    appendMessage('assistant', result.reply || result.question || 'Draft ready.', hasDraft ? [] : (result.citations || []));
+    const bubble = appendMessage('assistant', result.reply || result.question || 'Draft ready.', hasDraft ? [] : (result.citations || []));
     if (hasDraft) {
       const msgs = $('messages').querySelectorAll('.message.assistant');
       const link = h('button', 'cite cite-button', state.lang === 'de' ? '→ Dokument anzeigen' : '→ Show document');
@@ -282,6 +347,7 @@ async function send() {
       msgs[msgs.length - 1].appendChild(link);
     }
     appendFacts(result);
+    if (state.sid === sid) renderChecklist(result, bubble);
     if (result.pdf_url) showDraft(result.pdf_url, result.draft_title, { title: result.draft_title, blocks: result.blocks, citations: result.citations });
     if (result.office_result) {
       appendMessage('system', 'Editable Word version available through the Office MCP.');
@@ -292,7 +358,7 @@ async function send() {
     }
     state.preferences = (await api(`/api/sessions/${state.sid}`)).preferences;
   } catch (error) { appendMessage('system', error.message); }
-  finally { $('send').disabled = false; working.remove(); }
+  finally { $('send').disabled = false; state.tray?.classList.remove('busy'); working.remove(); }
 }
 function openDrawer(tab) {
   state.tab = tab;
@@ -513,7 +579,9 @@ async function refreshHealth() {
   } catch { $('status').textContent = 'Service unavailable'; }
 }
 $('new-session').onclick = newSession;
-$('lang-toggle').onclick = () => { state.lang = state.lang === 'de' ? 'en' : 'de'; try { localStorage.setItem('clause-studio-lang', state.lang); } catch {} applyLang(); };
+$('lang-toggle').onclick = () => { state.lang = state.lang === 'de' ? 'en' : 'de'; try { localStorage.setItem('clause-studio-lang', state.lang); } catch {} applyLang();
+  relabelTray(); };
+$('domain-select').onchange = () => { hideChecklist(); state.status = null; };
 $('start-create').onclick = () => { state.mode = 'create'; updateMode(); $('message-input').placeholder = 'Describe the contract you want to create...'; $('message-input').focus(); };
 $('start-review').onclick = () => { state.mode = 'review'; updateMode(); $('file-input').click(); };
 $('send').onclick = send;
